@@ -1,0 +1,254 @@
+'use strict';
+const tg = window.Telegram?.WebApp;
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const root = document.documentElement;
+const KEYS = ['me', 'tasks', 'transactions', 'withdrawals', 'referrals'];
+const DONE = ['completed', 'done', 'credited', 'rewarded', 'paid'];
+const WAIT = ['pending', 'hold', 'holding', 'review', 'pending_review', 'verification', 'waiting'];
+const S = { err: {}, amount: null, filter: 'all' };
+
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const has = v => v != null && v !== '' && !isNaN(v);
+const money = v => has(v) ? Number(v).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) : '—';
+const time = v => new Date(typeof v === 'number' && v < 1e12 ? v * 1000 : v);
+const date = v => !v ? '' : isNaN(time(v)) ? String(v) : time(v).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+const low = v => String(v ?? '').toLowerCase();
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+const haptic = type => tg?.HapticFeedback?.notificationOccurred?.(type);
+
+async function api(path, body) {
+  if (!tg?.initData) throw new Error('Открой приложение через Telegram-бота.');
+  const res = await fetch((window.BEAR_STARS_API || '') + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-Telegram-Init-Data': tg.initData, ...(body && { 'Content-Type': 'application/json' }) },
+    body: body && JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new Error(typeof data?.detail === 'string' ? data.detail : data?.error || `Ошибка сервера (${res.status})`);
+  return data;
+}
+
+async function load() {
+  const results = await Promise.allSettled(KEYS.map(k => api('/api/' + k)));
+  results.forEach((r, i) => {
+    const k = KEYS[i];
+    if (r.status === 'fulfilled') { S[k] = r.value; delete S.err[k]; }
+    else { S[k] = null; S.err[k] = r.reason.message; }
+  });
+  render();
+  $('#splash').classList.add('off');
+}
+
+function list(key, view, empty, filter = () => true, limit) {
+  const fail = text => `<div class="empty">${esc(text)}<button class="btn tonal" data-retry>Повторить</button></div>`;
+  if (S.err[key]) return fail(S.err[key]);
+  if (!S[key]) return '<div class="skel"></div><div class="skel"></div>';
+  if (!Array.isArray(S[key].items)) return fail('Сервер не вернул поле items.');
+  const items = S[key].items.filter(filter).slice(0, limit);
+  return items.length ? items.map(view).join('') : `<div class="empty">${empty}</div>`;
+}
+
+const row = (icon, title, sub, end = '') =>
+  `<div class="item"><i>${icon}</i><div><b>${esc(title)}</b><small>${esc(sub)}</small></div><span>${esc(end)}</span></div>`;
+
+const txView = x => {
+  const up = Number(x.amount) >= 0;
+  return row(up ? 'south_west' : 'north_east', x.title || x.type || 'Операция', date(x.created_at) || x.description,
+    has(x.amount) ? (up ? '+' : '') + money(x.amount) : '—');
+};
+
+const kind = t => {
+  const s = `${t.type || ''} ${t.category || ''}`;
+  return /bot|бот/i.test(s) ? 'bot' : /channel|subscri|канал|подпис/i.test(s) ? 'channel' : 'other';
+};
+const status = t => low(t.status || t.user_status);
+
+function taskView(t) {
+  const k = kind(t), st = status(t), done = DONE.includes(st), wait = WAIT.includes(st);
+  const icon = done ? 'check_circle' : wait ? 'schedule' : k === 'bot' ? 'smart_toy' : 'campaign';
+  const type = k === 'bot' ? 'Бот' : k === 'channel' ? 'Канал' : t.category || 'Задание';
+  const label = t.status_label || (done ? 'Выполнено' : wait ? 'На проверке' : st === 'rejected' ? 'Отклонено' : 'Доступно');
+  const id = esc(encodeURIComponent(t.id));
+  let hold = '';
+  if (wait) {
+    const end = t.hold_until ? time(t.hold_until) : null;
+    if (end && !isNaN(end)) hold = `<progress max="1" value="${Math.min(1, Math.max(0, 1 - (end - Date.now()) / 2592e5))}"></progress><p>Холд до ${esc(date(t.hold_until))}</p>`;
+    hold += `<p>${k === 'bot' ? 'Скриншот проверяет администратор.' : 'Награда придёт после холда в 3 дня и повторной проверки.'}</p>`;
+  }
+  const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}<button class="btn tonal" data-check="${id}">Проверить</button></div>`;
+  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} ★</span></div><p>${esc(t.description)}</p>${hold}${buttons}</article>`;
+}
+
+function setNum(el, value) {
+  if (!has(value)) { el.textContent = '—'; delete el.dataset.v; return; }
+  const from = Number(el.dataset.v) || 0, to = Number(value), start = performance.now();
+  el.dataset.v = to;
+  const frame = now => {
+    const p = Math.max(0, Math.min(1, (now - start) / 600));
+    el.textContent = money(p < 1 ? Math.round((from + (to - from) * (1 - (1 - p) ** 3)) * 100) / 100 : to);
+    if (p < 1) requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+
+function renderWallet() {
+  const balance = S.me?.balance;
+  const pending = (S.withdrawals?.items || []).some(w => WAIT.includes(low(w.status)));
+  const ok = v => !pending && !!S.withdrawals && has(balance) && Number(balance) >= (v === 'all' ? 1000 : v);
+  if (S.amount && !ok(S.amount)) S.amount = null;
+  $('#amounts').innerHTML = [25, 50, 100, 250, 500, 750, 'all'].map(v =>
+    `<button data-amount="${v}" class="${S.amount === v ? 'on' : ''}" ${ok(v) ? '' : 'disabled'}>${v === 'all' ? 'Весь баланс (от 1000)' : v}</button>`).join('');
+  const b = $('#withdraw');
+  b.disabled = !S.amount;
+  b.textContent = pending ? 'Заявка уже на рассмотрении' : !S.amount ? 'Выбери сумму' : S.amount === 'all' ? 'Вывести весь баланс' : `Вывести ${S.amount} Stars`;
+}
+
+function render() {
+  const me = S.me || {};
+  const user = me.user || tg?.initDataUnsafe?.user || {};
+  const photo = tg?.initDataUnsafe?.user?.photo_url || user.photo_url;
+  $$('[data-num]').forEach(el => setNum(el, me[el.dataset.num]));
+  $('#hello').textContent = user.first_name ? `Привет, ${user.first_name}!` : 'Привет!';
+  $('#name').textContent = user.first_name || 'Профиль';
+  $('#uname').textContent = user.username ? '@' + user.username : 'Username не указан';
+  $('#uid').textContent = user.id ?? '—';
+  $('#ustatus').textContent = me.status_label || me.status || '—';
+  $('#avatar').innerHTML = photo ? `<img src="${esc(photo)}" alt="">` : esc((user.first_name || '?')[0]);
+  $('#recent').innerHTML = list('transactions', txView, 'Операций пока нет.', undefined, 3);
+  $('#txList').innerHTML = list('transactions', txView, 'Здесь появятся начисления и выводы.');
+  $('#wdList').innerHTML = list('withdrawals', w => row('north_east', `${money(w.amount)} Stars`, date(w.created_at), w.status_label || w.status || '—'), 'Заявок пока нет.');
+  $('#taskList').innerHTML = list('tasks', taskView, 'Здесь пока нет заданий.', t =>
+    S.filter === 'all' || (S.filter === 'done' ? DONE.includes(status(t)) : kind(t) === S.filter && !DONE.includes(status(t))));
+  const ref = S.referrals || {};
+  $('#link').textContent = ref.referral_link || S.err.referrals || 'Ссылка пока недоступна';
+  $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
+  $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
+  $('#refList').innerHTML = list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.');
+  renderWallet();
+}
+
+let toastTimer;
+function toast(text) {
+  const el = $('#toast');
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 3000);
+}
+
+const backButton = () => tg?.BackButton?.[$('#sheet').open || !$('#home').classList.contains('on') ? 'show' : 'hide']();
+function go(id) {
+  $$('.page').forEach(p => p.classList.toggle('on', p.id === id));
+  $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.go === id));
+  window.scrollTo(0, 0);
+  backButton();
+}
+function sheet(html) {
+  const d = $('#sheet');
+  d.innerHTML = html + '<form method="dialog"><button class="btn tonal wide">Закрыть</button></form>';
+  d.showModal();
+  backButton();
+}
+
+function paint() {
+  const color = getComputedStyle(root).getPropertyValue('--s').trim();
+  try { tg.setHeaderColor(color); tg.setBackgroundColor(color); } catch {}
+  $$('.swatch').forEach(b => b.classList.toggle('on', b.dataset.h === (root.style.getPropertyValue('--h') || '255')));
+}
+
+async function act(button, job) {
+  button.disabled = true;
+  button.classList.add('busy');
+  try { await job(); }
+  catch (e) { haptic('error'); toast(e.message); }
+  finally { button.disabled = false; button.classList.remove('busy'); }
+}
+
+const INFO = {
+  rules: '<h2>Правила</h2><p>Выполняй задания честно. Накрутка, мультиаккаунты и обход проверок могут привести к блокировке.</p>',
+  support: '<h2>Поддержка</h2><p>Контакт поддержки пока не настроен. Никому не отправляй пароли и коды входа.</p>'
+};
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  tg?.HapticFeedback?.selectionChanged?.();
+  const d = b.dataset;
+  if (d.go) return go(d.go);
+  if ('themeToggle' in d) {
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    store.set('theme', root.dataset.theme);
+    return paint();
+  }
+  if (d.h) { root.style.setProperty('--h', d.h); store.set('hue', d.h); return paint(); }
+  if (d.info) return sheet(INFO[d.info]);
+  if ('promo' in d) return sheet('<h2>Промокод</h2><input id="code" maxlength="40" placeholder="Введи код" autocomplete="off" autocapitalize="characters"><button class="btn wide" data-redeem>Активировать</button>');
+  if ('retry' in d) return act(b, load);
+  if (d.filter) {
+    S.filter = d.filter;
+    $$('[data-filter]').forEach(x => x.classList.toggle('on', x === b));
+    return render();
+  }
+  if (d.amount) { S.amount = d.amount === 'all' ? 'all' : Number(d.amount); return renderWallet(); }
+  if ('copy' in d) {
+    const link = S.referrals?.referral_link;
+    if (!link) return toast('Ссылка пока недоступна');
+    return navigator.clipboard?.writeText(link).then(() => { haptic('success'); toast('Ссылка скопирована'); })
+      .catch(() => toast('Не получилось. Выдели ссылку и скопируй вручную.'));
+  }
+  if (d.start) return act(b, async () => {
+    const r = await api(`/api/tasks/${d.start}/start`, {});
+    if (r.url) /^https:\/\/t\.me\//.test(r.url) ? tg.openTelegramLink(r.url) : tg.openLink(r.url);
+    else if (r.message) toast(r.message);
+    await load();
+  });
+  if (d.check) return act(b, async () => {
+    const r = await api(`/api/tasks/${d.check}/check`, {});
+    toast(r.message || 'Ответ получен, статус обновлён.');
+    await load();
+  });
+  if ('redeem' in d) {
+    const code = $('#code').value.trim().toUpperCase();
+    if (!code) return $('#code').focus();
+    return act(b, async () => {
+      try {
+        const r = await api('/api/promo/redeem', { code });
+        toast(r.message || 'Промокод обработан');
+        await load();
+      } finally { $('#sheet').close(); }
+    });
+  }
+  if (b.id === 'withdraw' && S.amount) return act(b, async () => {
+    const r = await api('/api/withdrawals', { amount: S.amount });
+    S.amount = null;
+    haptic('success');
+    toast(r.message || 'Заявка отправлена');
+    await load();
+  }).then(renderWallet);
+});
+
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  const box = b.getBoundingClientRect(), size = Math.max(box.width, box.height) * 2, wave = document.createElement('span');
+  wave.className = 'rp';
+  wave.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - box.left - size / 2}px;top:${e.clientY - box.top - size / 2}px`;
+  b.append(wave);
+  setTimeout(() => wave.remove(), 500);
+});
+
+tg?.ready();
+tg?.expand();
+root.dataset.theme = store.get('theme') || tg?.colorScheme || 'dark';
+root.style.setProperty('--h', store.get('hue') || '255');
+paint();
+tg?.BackButton?.onClick(() => $('#sheet').open ? $('#sheet').close() : go('home'));
+$('#sheet').addEventListener('close', backButton);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+render();
+setTimeout(() => $('#splash').classList.add('off'), 2500);
+load();
