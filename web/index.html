@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bear Stars</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700&family=Unbounded:wght@500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0..1,0&icon_names=account_balance_wallet,campaign,check_circle,content_copy,contrast,group,home,north_east,person,redeem,schedule,smart_toy,south_west,task_alt&display=block">
+<link rel="stylesheet" href="style-v2.css?v=5">
+</head>
+<body>
+<div id="splash"><span class="logo big"><img src="assets/bear-logo.webp" alt="Bear Stars"></span></div>
+<header><span class="logo"><img src="assets/bear-logo.webp" alt=""></span><b>Bear Stars</b><button class="icon" data-theme-toggle aria-label="Сменить тему"><i>contrast</i></button></header>
+<main>
+<section id="home" class="page on">
+  <h1 id="hello">Привет!</h1>
+  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Твой баланс</p><div class="sum"><span data-num="balance">—</span><small>Stars</small></div>
+    <div class="row"><button class="btn" data-go="wallet"><i>north_east</i>Вывести</button><button class="btn tonal" data-promo><i>redeem</i>Промокод</button></div></div>
+  <div class="stats"><div><b data-num="total_earned">—</b>Всего заработано</div><div><b data-num="tasks_completed">—</b>Выполнено заданий</div><div><b data-num="referrals_count">—</b>Приглашено</div><div><b data-num="referrals_qualified">—</b>Засчитано рефералов</div></div>
+  <div class="row"><button class="btn tonal" data-go="tasks"><i>task_alt</i>К заданиям</button><button class="btn tonal" data-go="referrals"><i>group</i>Пригласить</button></div>
+  <h2>Последние операции</h2><div id="recent"></div>
+</section>
+<section id="tasks" class="page"><h1>Задания</h1>
+  <div class="chips"><button class="on" data-filter="all">Все</button><button data-filter="channel">Каналы</button><button data-filter="bot">Боты</button><button data-filter="done">Выполненные</button></div>
+  <div id="taskList"></div></section>
+<section id="wallet" class="page"><h1>Кошелёк</h1>
+  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Доступно</p><div class="sum"><span data-num="balance">—</span><small>Stars</small></div></div>
+  <div class="stats"><div><b data-num="total_earned">—</b>Всего заработано</div><div><b data-num="total_withdrawn">—</b>Всего выведено</div></div>
+  <h2>Вывод Stars</h2><div id="amounts"></div><button class="btn wide" id="withdraw" disabled>Выбери сумму</button>
+  <p class="note">Минимум 25 Stars. Весь баланс — от 1000. Одновременно может быть только одна заявка.</p>
+  <h2>Заявки на вывод</h2><div id="wdList"></div><h2>История операций</h2><div id="txList"></div></section>
+<section id="referrals" class="page"><h1>Рефералы</h1>
+  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Твоя ссылка</p><div id="link">—</div><button class="btn" data-copy><i>content_copy</i>Скопировать</button></div>
+  <div class="stats"><div><b id="refTotal">—</b>Приглашено</div><div><b id="refQual">—</b>Засчитано</div></div>
+  <h2>Приглашённые</h2><div id="refList"></div></section>
+<section id="profile" class="page">
+  <div class="who"><div id="avatar"></div><h1 id="name">Профиль</h1><p id="uname"></p></div>
+  <div class="card"><dl><dt>Telegram ID</dt><dd id="uid">—</dd><dt>Статус аккаунта</dt><dd id="ustatus">—</dd></dl></div>
+  <div class="stats"><div><b data-num="total_earned">—</b>Заработано</div><div><b data-num="tasks_completed">—</b>Заданий</div></div>
+  <h2>Оформление</h2><div class="card row"><button class="btn tonal" data-theme-toggle>Светлая / тёмная</button><button class="swatch" data-h="255" aria-label="Фиолетовый"></button><button class="swatch" data-h="217" aria-label="Синий"></button><button class="swatch" data-h="172" aria-label="Бирюзовый"></button></div>
+  <h2>Помощь</h2><div class="row"><button class="btn tonal" data-info="rules">Правила</button><button class="btn tonal" data-info="support">Поддержка</button></div></section>
+</main>
+<nav><button class="on" data-go="home"><i>home</i>Главная</button><button data-go="tasks"><i>task_alt</i>Задания</button><button data-go="wallet"><i>account_balance_wallet</i>Кошелёк</button><button data-go="referrals"><i>group</i>Рефералы</button><button data-go="profile"><i>person</i>Профиль</button></nav>
+<dialog id="sheet"></dialog>
+<div id="toast" role="status"></div>
+<script>window.BEAR_STARS_API = "https://jets-packets-explained-diabetes.trycloudflare.com";</script>
+<script src="app.js?v=5"></script>
+</body>
+</html>
