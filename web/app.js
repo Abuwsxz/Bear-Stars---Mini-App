@@ -5,7 +5,7 @@ const $$ = s => [...document.querySelectorAll(s)];
 const root = document.documentElement;
 const KEYS = ['me', 'tasks', 'transactions', 'withdrawals', 'referrals'];
 const DONE = ['completed', 'done', 'credited', 'rewarded', 'paid'];
-const WAIT = ['pending', 'hold', 'holding', 'review', 'pending_review', 'verification', 'waiting'];
+const WAIT = ['pending', 'hold', 'holding', 'review', 'pending_review', 'verification', 'waiting', 'wait'];
 const S = { err: {}, amount: null, filter: 'all' };
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -124,7 +124,7 @@ function render() {
   $('#taskList').innerHTML = list('tasks', taskView, 'Здесь пока нет заданий.', t =>
     S.filter === 'all' || (S.filter === 'done' ? DONE.includes(status(t)) : kind(t) === S.filter && !DONE.includes(status(t))));
   const ref = S.referrals || {};
-  $('#link').textContent = ref.referral_link || S.err.referrals || 'Ссылка пока недоступна';
+  $('#link').textContent = ref.referral_link || (ref.link_locked ? `Откроется после ${ref.open_ref || 5} заданий (${ref.completed_tasks || 0}/${ref.open_ref || 5})` : null) || S.err.referrals || 'Ссылка пока недоступна';
   $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
   $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
   $('#refList').innerHTML = list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.');
