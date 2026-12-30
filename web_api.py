@@ -38,6 +38,29 @@ def user_row(uid):
         return db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
 
 @web.middleware
+async def cors(request, handler):
+    origin = request.headers.get("Origin", "")
+    allowed = origin == "https://bear-stars.tramplindonald2.workers.dev"
+
+    if request.method == "OPTIONS" and request.path.startswith("/api/"):
+        response = web.Response(status=204)
+    else:
+        try:
+            response = await handler(request)
+        except web.HTTPException as exc:
+            response = exc
+
+    if allowed:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Telegram-Init-Data"
+        response.headers["Access-Control-Max-Age"] = "86400"
+        response.headers["Vary"] = "Origin"
+
+    return response
+
+
+@web.middleware
 async def security(request, handler):
     if request.path.startswith("/api/"):
         uid, user = auth(request)
@@ -274,7 +297,7 @@ async def admin_ban(r):
         if not cur.rowcount: raise web.HTTPNotFound(text="Пользователь не найден")
     return web.json_response({"id":uid,"banned":banned})
 
-app = web.Application(middlewares=[security])
+app = web.Application(middlewares=[cors, security])
 app.router.add_get("/", lambda r: web.FileResponse(BASE/"index.html"))
 app.router.add_get("/style-v2.css", lambda r: web.FileResponse(BASE/"style-v2.css"))
 app.router.add_get("/bear-logo.webp", lambda r: web.FileResponse(BASE/"bear-logo.webp"))
