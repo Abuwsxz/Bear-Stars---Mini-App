@@ -34,6 +34,11 @@ esac
 
 git -C "$REPO_DIR" pull --ff-only origin "$BRANCH" || fail "Не удалось обновить локальную копию GitHub"
 
+GH_LOGIN="$(gh api user --jq .login)"
+GH_ID="$(gh api user --jq .id)"
+git -C "$REPO_DIR" config user.name "$GH_LOGIN"
+git -C "$REPO_DIR" config user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
+
 # Start the bot only if it is not already running.
 if ! pgrep -f '[s]tar_bot.py' >/dev/null 2>&1; then
   cd "$PROJECT_DIR"
