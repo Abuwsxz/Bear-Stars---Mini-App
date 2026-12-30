@@ -202,10 +202,87 @@ async def promo(r):
         db.execute("UPDATE users SET balance=balance+? WHERE id=?", (p["amount"],uid))
     return web.json_response({"message":"Промокод активирован"})
 
+
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8191675770"))
+
+def require_admin(r):
+    if r["uid"] != ADMIN_ID:
+        raise web.HTTPForbidden(text="Доступ запрещён")
+
+async def admin_stats(r):
+    require_admin(r)
+    with database() as db:
+        users=db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        balance=db.execute("SELECT COALESCE(SUM(balance),0) FROM users").fetchone()[0]
+        active=db.execute("SELECT COUNT(*) FROM camps WHERE active=1").fetchone()[0]
+        pending=db.execute("SELECT COUNT(*),COALESCE(SUM(amount),0) FROM outs WHERE status='wait'").fetchone()
+        paid=db.execute("SELECT COALESCE(SUM(amount),0) FROM outs WHERE status='paid'").fetchone()[0]
+    return web.json_response({"users":users,"balance":balance/100,"active_tasks":active,
+        "pending_withdrawals":pending[0],"pending_amount":pending[1]/100,"paid_amount":paid/100})
+
+async def admin_users(r):
+    require_admin(r)
+    q=str(r.query.get("q","")).strip()[:64]
+    with database() as db:
+        if q.isdigit():
+            rows=db.execute("SELECT id,name,balance,banned,ref,ref_paid FROM users WHERE id=? LIMIT 30",(int(q),)).fetchall()
+        elif q:
+            rows=db.execute("SELECT id,name,balance,banned,ref,ref_paid FROM users WHERE name LIKE ? ORDER BY id DESC LIMIT 30",("%"+q+"%",)).fetchall()
+        else:
+            rows=db.execute("SELECT id,name,balance,banned,ref,ref_paid FROM users ORDER BY id DESC LIMIT 30").fetchall()
+    return web.json_response({"items":[{"id":x["id"],"name":x["name"] or "Без имени","balance":x["balance"]/100,
+        "banned":bool(x["banned"]),"ref":x["ref"],"ref_paid":x["ref_paid"]} for x in rows]})
+
+async def admin_user(r):
+    require_admin(r)
+    uid=int(r.match_info["uid"])
+    with database() as db:
+        u=db.execute("SELECT id,name,balance,banned,ref,ref_paid FROM users WHERE id=?",(uid,)).fetchone()
+        if not u: raise web.HTTPNotFound(text="Пользователь не найден")
+        done=db.execute("SELECT COUNT(*) FROM tasks WHERE user=? AND status IN ('done','revoked')",(uid,)).fetchone()[0]
+        pending=db.execute("SELECT COUNT(*) FROM outs WHERE user=? AND status='wait'",(uid,)).fetchone()[0]
+    return web.json_response({"id":u["id"],"name":u["name"] or "Без имени","balance":u["balance"]/100,
+        "banned":bool(u["banned"]),"ref":u["ref"],"ref_paid":u["ref_paid"],"completed_tasks":done,"pending_withdrawals":pending})
+
+async def admin_balance(r):
+    require_admin(r)
+    uid=int(r.match_info["uid"])
+    data=await r.json()
+    try: amount=float(data.get("amount"))
+    except (TypeError,ValueError): raise web.HTTPBadRequest(text="Укажи корректную сумму")
+    import math
+    if not math.isfinite(amount) or amount<0 or amount>1000000000:
+        raise web.HTTPBadRequest(text="Сумма вне допустимого диапазона")
+    value=round(amount*100)
+    with database() as db:
+        if not db.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone():
+            raise web.HTTPNotFound(text="Пользователь не найден")
+        if data.get("action")=="add": db.execute("UPDATE users SET balance=balance+? WHERE id=?",(value,uid))
+        elif data.get("action")=="set": db.execute("UPDATE users SET balance=? WHERE id=?",(value,uid))
+        else: raise web.HTTPBadRequest(text="Неизвестное действие")
+        balance=db.execute("SELECT balance FROM users WHERE id=?",(uid,)).fetchone()[0]
+    return web.json_response({"id":uid,"balance":balance/100})
+
+async def admin_ban(r):
+    require_admin(r)
+    uid=int(r.match_info["uid"])
+    if uid==ADMIN_ID: raise web.HTTPBadRequest(text="Нельзя заблокировать администратора")
+    banned=(await r.json()).get("banned")
+    if not isinstance(banned,bool): raise web.HTTPBadRequest(text="Некорректный статус")
+    with database() as db:
+        cur=db.execute("UPDATE users SET banned=? WHERE id=?",(int(banned),uid))
+        if not cur.rowcount: raise web.HTTPNotFound(text="Пользователь не найден")
+    return web.json_response({"id":uid,"banned":banned})
+
 app = web.Application(middlewares=[security])
 app.router.add_get("/", lambda r: web.FileResponse(BASE/"index.html"))
 app.router.add_get("/style-v2.css", lambda r: web.FileResponse(BASE/"style-v2.css"))
 app.router.add_get("/bear-logo.webp", lambda r: web.FileResponse(BASE/"bear-logo.webp"))
+app.router.add_get("/api/admin/stats", admin_stats)
+app.router.add_get("/api/admin/users", admin_users)
+app.router.add_get("/api/admin/users/{uid}", admin_user)
+app.router.add_post("/api/admin/users/{uid}/balance", admin_balance)
+app.router.add_post("/api/admin/users/{uid}/ban", admin_ban)
 app.router.add_get("/api/me", me)
 app.router.add_get("/api/tasks", tasks)
 app.router.add_post("/api/tasks/{id}/start", start_task)
