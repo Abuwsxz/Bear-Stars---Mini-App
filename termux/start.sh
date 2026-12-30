@@ -32,7 +32,41 @@ case "$REMOTE" in
   *) fail "У $REPO_DIR неожиданный origin: $REMOTE. Ничего не меняю." ;;
 esac
 
+
 git -C "$REPO_DIR" pull --ff-only origin "$BRANCH" || fail "Не удалось обновить локальную копию GitHub"
+
+# Back up and sync source files only. The live bot.db is never copied or replaced.
+STAMP_BACKUP="$(date +%Y%m%d_%H%M%S)"
+BACKUP_DIR="$PROJECT_DIR/backups/update_$STAMP_BACKUP"
+mkdir -p "$BACKUP_DIR"
+cp -p "$PROJECT_DIR/star_bot.py" "$BACKUP_DIR/star_bot.py"
+cp -p "$PROJECT_DIR/web_api.py" "$BACKUP_DIR/web_api.py"
+if [ -d "$PROJECT_DIR/web" ]; then cp -a "$PROJECT_DIR/web" "$BACKUP_DIR/web"; fi
+cp "$REPO_DIR/star_bot.py" "$PROJECT_DIR/star_bot.py"
+cp "$REPO_DIR/web_api.py" "$PROJECT_DIR/web_api.py"
+mkdir -p "$PROJECT_DIR/web"
+cp -a "$REPO_DIR/web/." "$PROJECT_DIR/web/"
+
+stop_managed() {
+  local pid_file="$1" pattern="$2" label="$3" pid cmd
+  if [ -f "$pid_file" ]; then
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      cmd="$(ps -p "$pid" -o args= 2>/dev/null || true)"
+      case "$cmd" in
+        *"$pattern"*) kill "$pid" 2>/dev/null || true; sleep 2 ;;
+        *) fail "PID-файл $pid_file указывает не на $label. Не останавливаю чужой процесс." ;;
+      esac
+    fi
+    rm -f "$pid_file"
+  fi
+  if pgrep -f "$pattern" >/dev/null 2>&1; then
+    fail "$label уже работает без управляемого PID-файла. Не запускаю второй экземпляр."
+  fi
+}
+stop_managed "$PROJECT_DIR/.star_bot.pid" "star_bot.py" "star_bot.py"
+stop_managed "$PROJECT_DIR/.web_api.pid" "web_api.py" "web_api.py"
+python -m py_compile "$PROJECT_DIR/star_bot.py" "$PROJECT_DIR/web_api.py" || fail "Проверка Python не пройдена; исходники сохранены, процессы не запускаю."
 
 GH_LOGIN="$(gh api user --jq .login)"
 GH_ID="$(gh api user --jq .id)"
