@@ -443,8 +443,8 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
             text = "Готово."
         elif cmd == "newpromo":
             code, amount, uses = args[0], round(float(args[1]) * 100), int(args[2])
-            if amount <= 0 or uses <= 0 or amount * uses > profit():
-                return await m.answer(f"Нельзя: промокоды только из прибыли ({stars(profit())}).")
+            if amount <= 0 or uses <= 0:
+                return await m.answer("Сумма и количество использований должны быть больше нуля.")
             db.execute("INSERT INTO promos VALUES(?,?,?)", (code, amount, uses))
             text = "Код создан."
         elif cmd == "send":
