@@ -86,3 +86,10 @@ input{width:100%;height:56px;padding:0 16px;border-radius:14px;background:var(--
 #toast{position:fixed;z-index:5;left:16px;right:16px;bottom:calc(104px + env(safe-area-inset-bottom,0px));max-width:528px;margin:auto;padding:14px 18px;border-radius:14px;background:var(--on);color:var(--s);opacity:0;transform:translateY(12px);pointer-events:none;transition:.25s}
 #toast.show{opacity:1;transform:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+#adminStats{margin:16px 0}.admin-search{display:flex;gap:8px;align-items:center;margin:12px 0}.admin-search input{min-width:0;flex:1}
+.admin-user{width:100%;text-align:left;margin:4px 0;background:var(--sc);border-radius:16px;padding:12px;display:flex;align-items:center;gap:12px}
+.admin-user>span{flex:1;min-width:0}.admin-user small{display:block;color:var(--onv);margin-top:4px}.admin-user strong{white-space:nowrap}
+.admin-detail{margin-top:20px}.admin-detail p{margin:8px 0;color:var(--onv)}.admin-edit{display:grid;gap:8px;margin:16px 0}
+.admin-edit select{height:48px;padding:0 12px;border-radius:12px;background:var(--sc);color:var(--on);border:1px solid var(--ol)}
+#adminEntry{margin:18px 0}
