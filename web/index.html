@@ -40,7 +40,12 @@
   <div class="card"><dl><dt>Telegram ID</dt><dd id="uid">—</dd><dt>Статус аккаунта</dt><dd id="ustatus">—</dd></dl></div>
   <div class="stats"><div><b data-num="total_earned">—</b>Заработано</div><div><b data-num="tasks_completed">—</b>Заданий</div></div>
   <h2>Оформление</h2><div class="card row"><button class="btn tonal" data-theme-toggle>Светлая / тёмная</button><button class="swatch" data-h="255" aria-label="Фиолетовый"></button><button class="swatch" data-h="217" aria-label="Синий"></button><button class="swatch" data-h="172" aria-label="Бирюзовый"></button></div>
-  <h2>Помощь</h2><div class="row"><button class="btn tonal" data-info="rules">Правила</button><button class="btn tonal" data-info="support">Поддержка</button></div></section>
+  <div id="adminEntry" hidden><button class="btn wide" data-go="admin">Админ-панель</button></div><h2>Помощь</h2><div class="row"><button class="btn tonal" data-info="rules">Правила</button><button class="btn tonal" data-info="support">Поддержка</button></div></section>
+<section id="admin" class="page">
+<h1>Админ-панель</h1><div id="adminStats" class="stats"></div>
+<h2>Пользователи</h2><div class="admin-search"><input id="adminQuery" maxlength="64" placeholder="Поиск по Telegram ID или имени"><button class="btn" id="adminSearch">Найти</button></div>
+<div id="adminUsers"></div><div id="adminUserDetail"></div>
+</section>
 </main>
 <nav><button class="on" data-go="home"><i>home</i>Главная</button><button data-go="tasks"><i>task_alt</i>Задания</button><button data-go="wallet"><i>account_balance_wallet</i>Кошелёк</button><button data-go="referrals"><i>group</i>Рефералы</button><button data-go="profile"><i>person</i>Профиль</button></nav>
 <dialog id="sheet"></dialog>
