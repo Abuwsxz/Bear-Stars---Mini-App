@@ -129,7 +129,24 @@ function render() {
   $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
   $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
   $('#refList').innerHTML = list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.');
+  const adminEntry=$('#adminEntry');
+  if(adminEntry) adminEntry.hidden=Number(user.id ?? tg?.initDataUnsafe?.user?.id)!==8191675770;
   renderWallet();
+}
+
+
+async function loadAdmin(){
+ const s=await api('/api/admin/stats');
+ $('#adminStats').innerHTML=[['Пользователей',s.users],['Баланс пользователей',money(s.balance)+' Stars'],['Активных заданий',s.active_tasks],['Заявок на вывод',s.pending_withdrawals],['Сумма заявок',money(s.pending_amount)+' Stars'],['Выплачено',money(s.paid_amount)+' Stars']].map(([k,v])=>'<div><b>'+esc(v)+'</b>'+esc(k)+'</div>').join('');
+ await loadAdminUsers($('#adminQuery').value.trim());
+}
+async function loadAdminUsers(q=''){
+ const d=await api('/api/admin/users'+(q?'?q='+encodeURIComponent(q):''));
+ $('#adminUsers').innerHTML=d.items.length?d.items.map(u=>'<button class="item admin-user" data-admin-user="'+esc(u.id)+'"><i>person</i><span><b>'+esc(u.name)+'</b><small>ID '+esc(u.id)+' · '+(u.banned?'Заблокирован':'Активен')+'</small></span><strong>'+esc(money(u.balance))+' ★</strong></button>').join(''):'<div class="empty">Пользователи не найдены.</div>';
+}
+async function loadAdminUser(uid){
+ const u=await api('/api/admin/users/'+encodeURIComponent(uid));
+ $('#adminUserDetail').innerHTML='<article class="card admin-detail"><h2>'+esc(u.name)+'</h2><p>Telegram ID: <b>'+esc(u.id)+'</b></p><p>Баланс: <b>'+esc(money(u.balance))+' Stars</b></p><p>Статус: <b>'+(u.banned?'Заблокирован':'Активен')+'</b></p><p>Выполнено заданий: '+esc(u.completed_tasks)+'</p><p>Заявок на вывод: '+esc(u.pending_withdrawals)+'</p><div class="admin-edit"><select id="adminBalanceAction"><option value="add">Начислить</option><option value="set">Установить баланс</option></select><input id="adminBalanceAmount" type="number" min="0" step="0.01" placeholder="Сумма в Stars"><button class="btn wide" data-admin-balance="'+esc(u.id)+'">Сохранить баланс</button></div><button class="btn tonal wide" data-admin-ban="'+(u.banned?'unban':'ban')+'" data-uid="'+esc(u.id)+'">'+(u.banned?'Разблокировать':'Заблокировать')+'</button></article>';
 }
 
 let toastTimer;
@@ -179,7 +196,10 @@ document.addEventListener('click', e => {
   if (!b || b.disabled) return;
   tg?.HapticFeedback?.selectionChanged?.();
   const d = b.dataset;
-  if (d.go) return go(d.go);
+  if(d.go){go(d.go);if(d.go==='admin')return act(b,loadAdmin);return;}
+  if(b.id==='adminSearch')return act(b,()=>loadAdminUsers($('#adminQuery').value.trim()));
+  if(d.adminBalance)return act(b,async()=>{const amount=Number($('#adminBalanceAmount').value);if(!Number.isFinite(amount)||amount<0)throw new Error('Укажи корректную сумму.');await api('/api/admin/users/'+encodeURIComponent(d.adminBalance)+'/balance',{action:$('#adminBalanceAction').value,amount});toast('Баланс обновлён');await loadAdminUser(d.adminBalance);await loadAdmin();});
+  if(d.adminBan)return act(b,async()=>{const banned=d.adminBan==='ban';await api('/api/admin/users/'+encodeURIComponent(b.dataset.uid)+'/ban',{banned});toast(banned?'Пользователь заблокирован':'Блокировка снята');await loadAdminUser(b.dataset.uid);await loadAdminUsers($('#adminQuery').value.trim());});
   if ('themeToggle' in d) {
     root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
     store.set('theme', root.dataset.theme);
@@ -232,6 +252,7 @@ document.addEventListener('click', e => {
   }).then(renderWallet);
 });
 
+document.addEventListener('click',e=>{const item=e.target.closest('[data-admin-user]');if(item)loadAdminUser(item.dataset.adminUser).catch(err=>toast(err.message));});
 document.addEventListener('pointerdown', e => {
   const b = e.target.closest('button');
   if (!b || b.disabled) return;
