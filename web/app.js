@@ -5,7 +5,7 @@ const $$ = s => [...document.querySelectorAll(s)];
 const root = document.documentElement;
 const KEYS = ['me', 'tasks', 'transactions', 'withdrawals', 'referrals'];
 const DONE = ['completed', 'done', 'credited', 'rewarded', 'paid'];
-const WAIT = ['pending', 'hold', 'holding', 'review', 'pending_review', 'verification', 'waiting', 'wait'];
+const WAIT = ['pending', 'hold', 'holding', 'review', 'pending_review', 'verification', 'waiting'];
 const S = { err: {}, amount: null, filter: 'all' };
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -28,7 +28,7 @@ async function api(path, body) {
     body: body && JSON.stringify(body)
   });
   const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(typeof data?.detail === 'string' ? data.detail : data?.error || `Ошибка сервера (${res.status})`);
+  if (!res.ok || !data) throw new Error(typeof typeof data?.detail === 'string' ? data.detail : data?.error || data?.message || `Ошибка сервера (${res.status})`);
   return data;
 }
 
@@ -73,14 +73,15 @@ function taskView(t) {
   const type = k === 'bot' ? 'Бот' : k === 'channel' ? 'Канал' : t.category || 'Задание';
   const label = t.status_label || (done ? 'Выполнено' : wait ? 'На проверке' : st === 'rejected' ? 'Отклонено' : 'Доступно');
   const id = esc(encodeURIComponent(t.id));
-  let hold = '';
+  let holdInfo = '';
   if (wait) {
-    const end = t.hold_until ? time(t.hold_until) : null;
-    if (end && !isNaN(end)) hold = `<progress max="1" value="${Math.min(1, Math.max(0, 1 - (end - Date.now()) / 2592e5))}"></progress><p>Холд до ${esc(date(t.hold_until))}</p>`;
-    hold += `<p>${k === 'bot' ? 'Скриншот проверяет администратор.' : 'Награда придёт после холда в 3 дня и повторной проверки.'}</p>`;
+    holdInfo = `<p>${k === 'bot'
+      ? 'Скриншот проверяет администратор. Награда начисляется после одобрения.'
+      : 'Награда начисляется сразу после успешной проверки подписки.'}</p>`;
   }
-  const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}<button class="btn tonal" data-check="${id}">Проверить</button></div>`;
-  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} ★</span></div><p>${esc(t.description)}</p>${hold}${buttons}</article>`;
+  // Bot tasks are reviewed through the bot/admin flow; the WebApp check endpoint is for channel subscriptions.
+  const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}${k === 'bot' ? '' : `<button class="btn tonal" data-check="${id}">Проверить</button>`}</div>`;
+  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} ★</span></div><p>${esc(t.description)}</p>${holdInfo}${buttons}</article>`;
 }
 
 function setNum(el, value) {
@@ -124,7 +125,7 @@ function render() {
   $('#taskList').innerHTML = list('tasks', taskView, 'Здесь пока нет заданий.', t =>
     S.filter === 'all' || (S.filter === 'done' ? DONE.includes(status(t)) : kind(t) === S.filter && !DONE.includes(status(t))));
   const ref = S.referrals || {};
-  $('#link').textContent = ref.referral_link || (ref.link_locked ? `Откроется после ${ref.open_ref || 5} заданий (${ref.completed_tasks || 0}/${ref.open_ref || 5})` : null) || S.err.referrals || 'Ссылка пока недоступна';
+  $('#link').textContent = ref.referral_link || S.err.referrals || 'Ссылка пока недоступна';
   $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
   $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
   $('#refList').innerHTML = list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.');
