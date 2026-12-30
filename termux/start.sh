@@ -5,7 +5,7 @@ PROJECT_DIR="$HOME/bearstars"
 REPO_DIR="$HOME/bearstars-miniapp"
 REPO="Abuwsxz/Bear-Stars---Mini-App"
 BRANCH="main"
-API_HEALTH="http://127.0.0.1:8080/health"
+API_PROBE="http://127.0.0.1:8080/"
 PID_FILE="$PROJECT_DIR/.cloudflared.pid"
 LOG_FILE="$PROJECT_DIR/cloudflared.log"
 
@@ -50,7 +50,7 @@ else
 fi
 
 # Reuse a healthy API; otherwise start it once.
-if curl -fsS --max-time 3 "$API_HEALTH" >/dev/null 2>&1; then
+if curl -sS --max-time 3 "$API_PROBE" -o /dev/null >/dev/null 2>&1; then
   echo "API уже отвечает на /health."
 else
   if pgrep -f '[w]eb_api.py' >/dev/null 2>&1; then
@@ -63,10 +63,10 @@ else
   fi
   ready=0
   for _ in $(seq 1 20); do
-    if curl -fsS --max-time 2 "$API_HEALTH" >/dev/null 2>&1; then ready=1; break; fi
+    if curl -sS --max-time 2 "$API_PROBE" -o /dev/null >/dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
-  [ "$ready" -eq 1 ] || fail "API не ответил на $API_HEALTH. Проверь $PROJECT_DIR/web_api.log"
+  [ "$ready" -eq 1 ] || fail "API не ответил на $API_PROBE. Проверь $PROJECT_DIR/web_api.log"
 fi
 
 # Stop only the previous tunnel started by this script.
