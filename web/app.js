@@ -148,11 +148,23 @@ async function loadAdmin(){
  const s=await api('/api/admin/stats');
  $('#adminStats').innerHTML=[['Пользователей',s.users],['Баланс пользователей',money(s.balance)+' Stars'],['Активных заданий',s.active_tasks],['Заявок на вывод',s.pending_withdrawals],['Сумма заявок',money(s.pending_amount)+' Stars'],['Выплачено',money(s.paid_amount)+' Stars']].map(([k,v])=>'<div><b>'+esc(v)+'</b>'+esc(k)+'</div>').join('');
  await loadAdminUsers($('#adminQuery').value.trim());
+ await loadAdminManagement();
 }
 async function loadAdminUsers(q=''){
  const d=await api('/api/admin/users'+(q?'?q='+encodeURIComponent(q):''));
  $('#adminUsers').innerHTML=d.items.length?d.items.map(u=>'<button class="item admin-user" data-admin-user="'+esc(u.id)+'"><i>person</i><span><b>'+esc(u.name)+'</b><small>ID '+esc(u.id)+' · '+(u.banned?'Заблокирован':'Активен')+'</small></span><strong>'+esc(money(u.balance))+' ★</strong></button>').join(''):'<div class="empty">Пользователи не найдены.</div>';
 }
+
+async function loadAdminManagement(){
+ const [camps,outs,promos,look]=await Promise.all([
+  api('/api/admin/camps'),api('/api/admin/outs'),api('/api/admin/promos'),api('/api/admin/look')
+ ]);
+ $('#adminCamps').innerHTML=camps.items.length?camps.items.map(c=>'<article class="card admin-record"><div class="admin-record-head"><b>Задание #'+esc(c.id)+'</b><span class="admin-status '+(c.active?'active':'off')+'">'+(c.active?'Активно':'Отключено')+'</span></div><p>'+esc(c.link)+'</p><div class="admin-meta">Цена: '+money(c.price)+' Stars · Места: '+esc(c.used)+' / '+esc(c.slots)+' · Свободно: '+esc(c.free)+'</div>'+(c.active?'<button class="btn tonal wide" data-admin-stop-camp="'+esc(c.id)+'">Отключить задание</button>':'')+'</article>').join(''):'<div class="empty">Заданий пока нет.</div>';
+ $('#adminOuts').innerHTML=outs.items.length?outs.items.map(o=>'<article class="card admin-record"><div class="admin-record-head"><b>Заявка #'+esc(o.id)+'</b><b>'+money(o.amount)+' Stars</b></div><p>'+esc(o.name)+' · ID '+esc(o.user)+'</p><div class="admin-meta">Приглашено друзей: '+esc(o.ref_paid)+'</div><div class="row"><button class="btn" data-admin-out="paid" data-oid="'+esc(o.id)+'">Выплачено</button><button class="btn tonal" data-admin-out="no" data-oid="'+esc(o.id)+'">Отклонить</button></div></article>').join(''):'<div class="empty">Ожидающих заявок нет.</div>';
+ $('#adminPromos').innerHTML=promos.items.length?promos.items.map(p=>'<article class="item admin-promo"><i>redeem</i><div><b>'+esc(p.code)+'</b><small>'+money(p.amount)+' Stars · Осталось активаций: '+esc(p.uses)+'</small></div><button class="btn tonal admin-small" data-admin-delete-promo="'+encodeURIComponent(p.code)+'">Удалить</button></article>').join(''):'<div class="empty">Промокодов пока нет.</div>';
+ $('#adminLook').innerHTML=look.items.length?look.items.map(x=>'<div class="item"><i>palette</i><div><b>'+esc(x.key)+'</b><small>'+esc(x.key==='sticker'?'Стикер приветствия':'Премиум-эмодзи')+' · настройка сохранена</small></div></div>').join(''):'<div class="empty">Используются стандартные настройки оформления.</div>';
+}
+
 async function loadAdminUser(uid){
  const u=await api('/api/admin/users/'+encodeURIComponent(uid));
  $('#adminUserDetail').innerHTML='<article class="card admin-detail"><h2>'+esc(u.name)+'</h2><p>Telegram ID: <b>'+esc(u.id)+'</b></p><p>Баланс: <b>'+esc(money(u.balance))+' Stars</b></p><p>Статус: <b>'+(u.banned?'Заблокирован':'Активен')+'</b></p><p>Выполнено заданий: '+esc(u.completed_tasks)+'</p><p>Заявок на вывод: '+esc(u.pending_withdrawals)+'</p><div class="admin-edit"><select id="adminBalanceAction"><option value="add">Начислить</option><option value="set">Установить баланс</option></select><input id="adminBalanceAmount" type="number" min="0" step="0.01" placeholder="Сумма в Stars"><button class="btn wide" data-admin-balance="'+esc(u.id)+'">Сохранить баланс</button></div><button class="btn tonal wide" data-admin-ban="'+(u.banned?'unban':'ban')+'" data-uid="'+esc(u.id)+'">'+(u.banned?'Разблокировать':'Заблокировать')+'</button></article>';
@@ -209,6 +221,55 @@ document.addEventListener('click', e => {
   if(b.id==='adminSearch')return act(b,()=>loadAdminUsers($('#adminQuery').value.trim()));
   if(d.adminBalance)return act(b,async()=>{const amount=Number($('#adminBalanceAmount').value);if(!Number.isFinite(amount)||amount<0)throw new Error('Укажи корректную сумму.');await api('/api/admin/users/'+encodeURIComponent(d.adminBalance)+'/balance',{action:$('#adminBalanceAction').value,amount});toast('Баланс обновлён');await loadAdminUser(d.adminBalance);await loadAdmin();});
   if(d.adminBan)return act(b,async()=>{const banned=d.adminBan==='ban';await api('/api/admin/users/'+encodeURIComponent(b.dataset.uid)+'/ban',{banned});toast(banned?'Пользователь заблокирован':'Блокировка снята');await loadAdminUser(b.dataset.uid);await loadAdminUsers($('#adminQuery').value.trim());});
+
+  if(d.adminCreateCamp)return act(b,async()=>{
+    const payload={kind:$('#campKind').value,link:$('#campLink').value.trim(),chat_id:$('#campChat').value.trim(),price:$('#campPrice').value,slots:$('#campSlots').value};
+    const r=await api('/api/admin/camps',payload);
+    toast('Задание #'+r.id+' создано');
+    $('#campLink').value='';$('#campChat').value='';$('#campPrice').value='';$('#campSlots').value='';
+    await loadAdminManagement();await loadAdmin();
+  });
+  if(d.adminStopCamp)return act(b,async()=>{
+    await api('/api/admin/camps/'+encodeURIComponent(d.adminStopCamp)+'/stop',{});
+    toast('Задание отключено');await loadAdminManagement();await loadAdmin();
+  });
+  if(d.adminOut)return act(b,async()=>{
+    await api('/api/admin/outs/'+encodeURIComponent(b.dataset.oid)+'/decide',{action:d.adminOut});
+    toast(d.adminOut==='paid'?'Заявка отмечена выплаченной':'Заявка отклонена, сумма возвращена');
+    await loadAdminManagement();await loadAdmin();
+  });
+  if(d.adminCreatePromo)return act(b,async()=>{
+    const payload={code:$('#promoAdminCode').value.trim().toUpperCase(),amount:$('#promoAdminAmount').value,uses:$('#promoAdminUses').value};
+    await api('/api/admin/promos',payload);
+    toast('Промокод создан');$('#promoAdminCode').value='';$('#promoAdminAmount').value='';$('#promoAdminUses').value='';
+    await loadAdminManagement();
+  });
+  if(d.adminDeletePromo)return act(b,async()=>{
+    const code=decodeURIComponent(d.adminDeletePromo);
+    await api('/api/admin/promos/'+encodeURIComponent(code)+'/delete',{});
+    toast('Промокод удалён');await loadAdminManagement();
+  });
+  if(d.adminRefresh)return act(b,loadAdminManagement);
+  if('adminBroadcast' in d){
+    const message=$('#adminBroadcastText').value.trim();
+    if(!message)return toast('Напиши текст рассылки');
+    return sheet('<h2>Подтверждение рассылки</h2><p class="admin-preview">'+esc(message)+'</p><p class="admin-caption">Сообщение будет отправлено всем незаблокированным пользователям.</p><button class="btn wide" data-admin-broadcast-confirm>Подтвердить отправку</button>');
+  }
+  if('adminBroadcastConfirm' in d)return act(b,async()=>{
+    const message=$('#sheet .admin-preview')?.textContent||'';
+    if(!message)throw new Error('Текст рассылки не найден');
+    const r=await api('/api/admin/broadcast',{text:message});
+    $('#sheet').close();$('#adminBroadcastText').value='';toast(r.message);
+  });
+  if('adminNotifyTasks' in d)return act(b,async()=>{
+    const r=await api('/api/admin/notify-tasks',{});
+    toast(r.message); 
+  });
+  if('adminResetLook' in d)return sheet('<h2>Сбросить оформление?</h2><p>Все сохранённые премиум-эмодзи и стикер приветствия будут удалены.</p><button class="btn wide" data-admin-reset-look-confirm>Сбросить</button>');
+  if('adminResetLookConfirm' in d)return act(b,async()=>{
+    await api('/api/admin/look/reset',{});
+    $('#sheet').close();toast('Оформление сброшено');await loadAdminManagement();
+  });
   if ('themeToggle' in d) {
     root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
     store.set('theme', root.dataset.theme);
