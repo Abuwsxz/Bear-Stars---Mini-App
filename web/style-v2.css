@@ -141,3 +141,18 @@ input, textarea, select, [contenteditable="true"] {
 .admin-promo{border-radius:20px}
 .admin-preview{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sc);border-radius:20px;padding:16px;margin:12px 0}
 @media(max-width:380px){.admin-fields{grid-template-columns:1fr}.admin-record-head{align-items:flex-start;flex-direction:column}}
+
+/* Material 3 Expressive support team cards */
+.support-profile{display:flex;gap:15px;align-items:flex-start;padding:16px;margin:12px 0;background:var(--sc);border-radius:30px 30px 30px 12px;overflow:hidden}
+.support-avatar{width:76px;height:76px;flex:none;object-fit:cover;border-radius:26px 26px 26px 10px;background:var(--pc)}
+.support-avatar-fallback,.admin-support-fallback{display:grid;place-items:center;color:var(--onpc);font:700 28px Unbounded,sans-serif}
+.support-profile-body{min-width:0;flex:1}
+.support-role{display:inline-flex;padding:5px 10px;border-radius:14px;background:var(--terc);color:var(--onterc);font-size:11px;font-weight:700;margin-bottom:7px}
+.support-profile-body>b{display:block;font-size:18px;line-height:1.25}
+.support-profile-body>p{color:var(--onv);font-size:12px;margin:6px 0 12px;overflow-wrap:anywhere}
+.support-link{display:inline-flex;min-height:40px;padding:0 14px;border-radius:20px;font-size:12px;text-decoration:none;max-width:100%}
+.admin-support-head{display:flex;align-items:center;gap:12px}
+.admin-support-head img,.admin-support-fallback{width:54px;height:54px;flex:none;object-fit:cover;border-radius:20px 20px 20px 8px;background:var(--pc)}
+.admin-support-head>div:last-child{min-width:0}
+.admin-support-head b,.admin-support-head small{display:block;overflow-wrap:anywhere}
+.admin-support-head small{font-size:12px;color:var(--onv);margin-top:4px}
