@@ -1,4 +1,4 @@
-import os, json, hmac, hashlib, sqlite3, time
+import os, json, hmac, hashlib, sqlite3, time, asyncio, re
 from urllib.parse import parse_qsl
 from aiohttp import web
 from pathlib import Path
@@ -297,6 +297,215 @@ async def admin_ban(r):
         if not cur.rowcount: raise web.HTTPNotFound(text="Пользователь не найден")
     return web.json_response({"id":uid,"banned":banned})
 
+
+async def admin_camps(r):
+    require_admin(r)
+    with database() as db:
+        rows = db.execute("""
+            SELECT c.id,c.chat,c.link,c.price,c.slots,c.active,c.track_link,
+                   (SELECT COUNT(*) FROM tasks t WHERE t.camp=c.id AND t.status!='cancel') used
+            FROM camps c ORDER BY c.id DESC LIMIT 100
+        """).fetchall()
+    return web.json_response({"items":[{
+        "id":x["id"],"chat":x["chat"],"link":x["link"],"price":x["price"]/100,
+        "slots":x["slots"],"used":x["used"],"free":max(0,x["slots"]-x["used"]),
+        "active":bool(x["active"]),"track_link":x["track_link"]
+    } for x in rows]})
+
+async def admin_create_camp(r):
+    require_admin(r)
+    data = await r.json()
+    kind = str(data.get("kind","")).strip()
+    link = str(data.get("link","")).strip()
+    chat_id = str(data.get("chat_id","")).strip()
+    try:
+        price = round(float(data.get("price")) * 100)
+        slots = int(data.get("slots"))
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text="Проверь цену и количество мест")
+    if kind not in ("channel","chat","bot"):
+        raise web.HTTPBadRequest(text="Неизвестный тип задания")
+    if not 100 <= price <= 1_000_000 or not 1 <= slots <= 100_000:
+        raise web.HTTPBadRequest(text="Цена: от 1 до 10000 Stars, мест: от 1 до 100000")
+    from urllib.parse import urlparse
+    parsed = urlparse(link)
+    if parsed.scheme != "https" or parsed.netloc.lower() not in ("t.me","www.t.me") or not parsed.path.strip("/"):
+        raise web.HTTPBadRequest(text="Нужна корректная ссылка https://t.me/...")
+    slug = parsed.path.strip("/").split("/")[0]
+    if slug.startswith("+") or slug == "joinchat":
+        if kind != "bot" and not chat_id:
+            raise web.HTTPBadRequest(text="Для приватной ссылки обязательно укажи ID канала или чата")
+    if kind == "bot":
+        if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", slug):
+            raise web.HTTPBadRequest(text="Укажи публичную ссылку на Telegram-бота")
+        chat = "bot:" + slug.lower()
+        track_link = None
+    else:
+        chat = chat_id or ("@" + slug)
+        from aiogram import Bot
+        bot = Bot(TOKEN)
+        try:
+            me = await bot.get_me()
+            member = await bot.get_chat_member(chat, me.id)
+            if member.status != "administrator":
+                raise web.HTTPBadRequest(text="Сначала выдай боту права администратора в канале или чате")
+            invite = await bot.create_chat_invite_link(chat_id=chat, name="Bear Stars")
+            track_link = invite.invite_link
+        except web.HTTPException:
+            raise
+        except Exception:
+            raise web.HTTPBadRequest(text="Не удалось создать отслеживаемую ссылку. Проверь ID и права бота на приглашение.")
+        finally:
+            await bot.session.close()
+    with database() as db:
+        cur = db.execute(
+            "INSERT INTO camps(chat,link,track_link,price,slots,active) VALUES(?,?,?,?,?,1)",
+            (chat,link,track_link,price,slots)
+        )
+        camp_id = cur.lastrowid
+    return web.json_response({"id":camp_id,"message":"Задание создано"})
+
+async def admin_stop_camp(r):
+    require_admin(r)
+    cid = int(r.match_info["cid"])
+    with database() as db:
+        cur = db.execute("UPDATE camps SET active=0 WHERE id=? AND active=1", (cid,))
+        if not cur.rowcount:
+            raise web.HTTPNotFound(text="Активное задание не найдено")
+    return web.json_response({"message":"Задание отключено"})
+
+async def admin_outs(r):
+    require_admin(r)
+    with database() as db:
+        rows = db.execute("""
+            SELECT o.id,o.user,o.amount,o.status,u.name,u.ref_paid
+            FROM outs o LEFT JOIN users u ON u.id=o.user
+            WHERE o.status='wait' ORDER BY o.id ASC LIMIT 100
+        """).fetchall()
+    return web.json_response({"items":[{
+        "id":x["id"],"user":x["user"],"amount":x["amount"]/100,
+        "name":x["name"] or "Без имени","ref_paid":x["ref_paid"] or 0
+    } for x in rows]})
+
+async def admin_decide_out(r):
+    require_admin(r)
+    oid = int(r.match_info["oid"])
+    action = (await r.json()).get("action")
+    if action not in ("paid","no"):
+        raise web.HTTPBadRequest(text="Неизвестное решение")
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT user,amount FROM outs WHERE id=? AND status='wait'", (oid,)).fetchone()
+        if not row:
+            raise web.HTTPConflict(text="Заявка уже обработана")
+        uid, amount = row["user"], row["amount"]
+        db.execute("UPDATE outs SET status=? WHERE id=? AND status='wait'", (action,oid))
+        if action == "no":
+            db.execute("UPDATE users SET balance=balance+? WHERE id=?", (amount,uid))
+    from aiogram import Bot
+    bot = Bot(TOKEN)
+    try:
+        message = "Подарок отправлен!" if action == "paid" else "Заявка отклонена, звёзды возвращены."
+        try:
+            await bot.send_message(uid, message)
+        except Exception:
+            pass
+    finally:
+        await bot.session.close()
+    return web.json_response({"message":"Заявка отмечена как выплаченная" if action=="paid" else "Заявка отклонена, сумма возвращена"})
+
+async def admin_promos(r):
+    require_admin(r)
+    with database() as db:
+        rows = db.execute("SELECT code,amount,uses FROM promos ORDER BY code LIMIT 200").fetchall()
+    return web.json_response({"items":[{"code":x["code"],"amount":x["amount"]/100,"uses":x["uses"]} for x in rows]})
+
+async def admin_create_promo(r):
+    require_admin(r)
+    data = await r.json()
+    code = str(data.get("code","")).strip().upper()
+    try:
+        amount = round(float(data.get("amount"))*100)
+        uses = int(data.get("uses"))
+    except (TypeError,ValueError):
+        raise web.HTTPBadRequest(text="Проверь сумму и количество активаций")
+    if not re.fullmatch(r"[A-Z0-9_-]{3,40}", code):
+        raise web.HTTPBadRequest(text="Код: 3–40 символов, только латиница, цифры, _ и -")
+    if amount <= 0 or amount > 100_000_000 or uses < 1 or uses > 1_000_000:
+        raise web.HTTPBadRequest(text="Сумма и количество активаций должны быть больше нуля")
+    with database() as db:
+        try:
+            db.execute("INSERT INTO promos(code,amount,uses) VALUES(?,?,?)", (code,amount,uses))
+        except sqlite3.IntegrityError:
+            raise web.HTTPConflict(text="Такой промокод уже существует")
+    return web.json_response({"message":"Промокод создан"})
+
+async def admin_delete_promo(r):
+    require_admin(r)
+    code = str(r.match_info["code"]).strip().upper()
+    with database() as db:
+        cur = db.execute("DELETE FROM promos WHERE code=?", (code,))
+        if not cur.rowcount:
+            raise web.HTTPNotFound(text="Промокод не найден")
+    return web.json_response({"message":"Промокод удалён"})
+
+async def admin_broadcast(r):
+    require_admin(r)
+    message = str((await r.json()).get("text","")).strip()
+    if not message or len(message) > 3500:
+        raise web.HTTPBadRequest(text="Текст рассылки должен содержать от 1 до 3500 символов")
+    from aiogram import Bot
+    bot = Bot(TOKEN)
+    sent = failed = 0
+    try:
+        with database() as db:
+            users = db.execute("SELECT id FROM users WHERE banned=0 ORDER BY id").fetchall()
+        for (uid,) in users:
+            try:
+                await bot.send_message(uid, message)
+                sent += 1
+            except Exception:
+                failed += 1
+            await asyncio.sleep(0.1)
+    finally:
+        await bot.session.close()
+    return web.json_response({"sent":sent,"failed":failed,"message":f"Отправлено: {sent}, не доставлено: {failed}"})
+
+async def admin_notify_tasks(r):
+    require_admin(r)
+    from aiogram import Bot
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    bot = Bot(TOKEN)
+    sent = failed = 0
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Перейти к заданиям", callback_data="tasks")
+    ]])
+    try:
+        with database() as db:
+            users = db.execute("SELECT id FROM users WHERE banned=0 ORDER BY id").fetchall()
+        for (uid,) in users:
+            try:
+                await bot.send_message(uid, "Задания обновились!\n\nОткрой Bear Stars и посмотри новые задания.", reply_markup=markup)
+                sent += 1
+            except Exception:
+                failed += 1
+            await asyncio.sleep(0.1)
+    finally:
+        await bot.session.close()
+    return web.json_response({"sent":sent,"failed":failed,"message":f"Оповещено: {sent}, не доставлено: {failed}"})
+
+async def admin_look(r):
+    require_admin(r)
+    with database() as db:
+        rows = db.execute("SELECT k,v FROM look ORDER BY k").fetchall()
+    return web.json_response({"items":[{"key":x["k"],"value":x["v"]} for x in rows]})
+
+async def admin_reset_look(r):
+    require_admin(r)
+    with database() as db:
+        db.execute("DELETE FROM look")
+    return web.json_response({"message":"Оформление сброшено"})
+
 app = web.Application(middlewares=[cors, security])
 app.router.add_get("/", lambda r: web.FileResponse(BASE/"index.html"))
 app.router.add_get("/style-v2.css", lambda r: web.FileResponse(BASE/"style-v2.css"))
@@ -306,6 +515,18 @@ app.router.add_get("/api/admin/users", admin_users)
 app.router.add_get("/api/admin/users/{uid}", admin_user)
 app.router.add_post("/api/admin/users/{uid}/balance", admin_balance)
 app.router.add_post("/api/admin/users/{uid}/ban", admin_ban)
+app.router.add_get("/api/admin/camps", admin_camps)
+app.router.add_post("/api/admin/camps", admin_create_camp)
+app.router.add_post("/api/admin/camps/{cid}/stop", admin_stop_camp)
+app.router.add_get("/api/admin/outs", admin_outs)
+app.router.add_post("/api/admin/outs/{oid}/decide", admin_decide_out)
+app.router.add_get("/api/admin/promos", admin_promos)
+app.router.add_post("/api/admin/promos", admin_create_promo)
+app.router.add_post("/api/admin/promos/{code}/delete", admin_delete_promo)
+app.router.add_post("/api/admin/broadcast", admin_broadcast)
+app.router.add_post("/api/admin/notify-tasks", admin_notify_tasks)
+app.router.add_get("/api/admin/look", admin_look)
+app.router.add_post("/api/admin/look/reset", admin_reset_look)
 app.router.add_get("/api/me", me)
 app.router.add_get("/api/tasks", tasks)
 app.router.add_post("/api/tasks/{id}/start", start_task)
