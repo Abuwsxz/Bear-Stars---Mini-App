@@ -111,3 +111,33 @@ input, textarea, select, [contenteditable="true"] {
   -webkit-user-select: all;
   user-select: all;
 }
+
+
+/* Material 3 Expressive admin workspace */
+.admin-management{margin-top:32px;padding-top:8px}
+.admin-management>h2{font:700 23px/1.2 Unbounded,sans-serif;letter-spacing:-.04em;margin:0 0 6px}
+.admin-caption{color:var(--onv);font-size:12px;line-height:1.5;margin:8px 2px 14px}
+.admin-subtitle{margin-top:22px}
+.admin-module{margin-top:24px}
+.admin-module-title{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.admin-module-title h3,.admin-form h4{font-size:17px;font-weight:700;letter-spacing:-.02em}
+.admin-small{flex:none;min-height:36px;padding:0 14px;font-size:12px;border-radius:18px}
+.admin-form{display:grid;gap:9px;margin-bottom:12px;border-radius:28px;padding:18px}
+.admin-form label{font-size:12px;color:var(--onv);margin-top:3px}
+.admin-form input,.admin-form select,.admin-form textarea{width:100%;min-width:0;background:var(--s);color:var(--on);border:1px solid var(--ol);border-radius:18px;padding:12px 14px;font:500 14px Onest,system-ui,sans-serif}
+.admin-form input,.admin-form select{height:50px}
+.admin-form textarea{resize:vertical;min-height:112px;line-height:1.5}
+.admin-fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.admin-fields>div{min-width:0;display:grid;gap:8px}
+.admin-record{padding:16px;margin:8px 0;border-radius:26px}
+.admin-record-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.admin-record>p{overflow-wrap:anywhere;margin:10px 0;color:var(--onv);font-size:12px}
+.admin-meta{color:var(--onv);font-size:12px;margin:8px 0}
+.admin-status{font-size:11px;font-weight:700;padding:6px 11px;border-radius:20px}
+.admin-status.active{background:var(--terc);color:var(--onterc)}
+.admin-status.off{background:var(--sch);color:var(--onv)}
+.admin-record .row{margin-top:12px}
+.admin-record .row .btn{min-width:0;padding:0 12px;font-size:12px}
+.admin-promo{border-radius:20px}
+.admin-preview{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sc);border-radius:20px;padding:16px;margin:12px 0}
+@media(max-width:380px){.admin-fields{grid-template-columns:1fr}.admin-record-head{align-items:flex-start;flex-direction:column}}
