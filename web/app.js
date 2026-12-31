@@ -158,12 +158,22 @@ async function loadAdminUsers(q=''){
 async function loadAdminSupportContacts(){
  const d=await api('/api/admin/support');
  S.adminSupport=d.items;
- $('#adminSupportContacts').innerHTML=d.items.length?d.items.map(x=>'<article class="card admin-record"><div class="admin-support-head">'+(x.avatar_url?'<img src="'+esc(x.avatar_url)+'" alt="">':'<div class="admin-support-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div><b>'+esc(x.name)+'</b><small>'+esc(x.role)+' · @'+esc(x.username)+'</small></div></div><p>'+esc(x.bio||'Описание не добавлено')+'</p><div class="admin-meta">'+(x.active?'Показывается':'Скрыт')+' · Порядок: '+esc(x.order)+'</div><div class="row"><button class="btn tonal" data-admin-edit-support="'+esc(x.id)+'">Изменить</button><button class="btn tonal" data-admin-delete-support="'+esc(x.id)+'">Удалить</button></div></article>').join(''):'<div class="empty">Контакты ещё не добавлены.</div>';
+ $('#adminSupportContacts').innerHTML=d.items.length?d.items.map(x=>'<article class="card admin-record"><div class="admin-support-head">'+(x.avatar_url?'<img src="'+esc(x.avatar_url)+'" alt="">':'<div class="admin-support-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div><b>'+esc(x.name)+'</b><small>'+esc(x.role)+' · '+(x.username?'@'+esc(x.username):'username не указан')+'</small></div></div><p>'+esc(x.bio||'Описание не добавлено')+'</p><div class="admin-meta">ID '+esc(x.user_id)+' · '+(x.active?'Показывается':'Скрыт')+' · Порядок: '+esc(x.order)+'</div><div class="row"><button class="btn tonal" data-admin-edit-support="'+esc(x.id)+'">Изменить</button><button class="btn tonal" data-admin-delete-support="'+esc(x.id)+'">Удалить</button></div></article>').join(''):'<div class="empty">Контакты ещё не добавлены.</div>';
 }
 
 function clearSupportForm(){
- ['supportContactId','supportRole','supportName','supportUsername','supportAvatar','supportBio'].forEach(id=>$('#'+id).value='');
+ ['supportContactId','supportUserId','supportUserSearch','supportRole','supportBio'].forEach(id=>$('#'+id).value='');
+ $('#supportUserResults').innerHTML='';
+ $('#supportSelectedUser').textContent='Пользователь не выбран';
  $('#supportOrder').value='0';$('#supportActive').value='true';$('#supportFormTitle').textContent='Добавить контакт';
+}
+
+async function searchSupportUsers(){
+ const q=$('#supportUserSearch').value.trim();
+ if(!q){toast('Введи имя или Telegram ID');return;}
+ const d=await api('/api/admin/users?q='+encodeURIComponent(q));
+ window.supportUserResults=d.items;
+ $('#supportUserResults').innerHTML=d.items.length?d.items.map(u=>'<button type="button" class="item admin-user" data-support-user="'+esc(u.id)+'"><i>person</i><span><b>'+esc(u.name)+'</b><small>Telegram ID '+esc(u.id)+'</small></span></button>').join(''):'<div class="empty">Зарегистрированный пользователь не найден.</div>';
 }
 
 async function loadAdminManagement(){
@@ -262,13 +272,21 @@ document.addEventListener('click', e => {
     toast('Промокод удалён');await loadAdminManagement();
   });
   if('adminSaveSupport' in d)return act(b,async()=>{
-    const payload={id:$('#supportContactId').value||undefined,role:$('#supportRole').value.trim(),name:$('#supportName').value.trim(),username:$('#supportUsername').value.trim(),avatar_url:$('#supportAvatar').value.trim(),bio:$('#supportBio').value.trim(),order:$('#supportOrder').value,active:$('#supportActive').value==='true'};
+    const userId=$('#supportUserId').value;
+    if(!userId)throw new Error('Сначала выбери зарегистрированного пользователя');
+    const payload={id:$('#supportContactId').value||undefined,user_id:Number(userId),role:$('#supportRole').value.trim(),bio:$('#supportBio').value.trim(),order:$('#supportOrder').value,active:$('#supportActive').value==='true'};
     await api('/api/admin/support',payload);clearSupportForm();toast('Профиль сохранён');await loadAdminSupportContacts();
   });
+  if('adminSearchSupportUser' in d)return act(b,searchSupportUsers);
+  if(d.supportUser){
+    const u=(window.supportUserResults||[]).find(x=>String(x.id)===String(d.supportUser));
+    if(u){$('#supportUserId').value=u.id;$('#supportSelectedUser').textContent=u.name+' · ID '+u.id;$('#supportUserResults').innerHTML='';}
+    return;
+  }
   if('adminClearSupportForm' in d){clearSupportForm();return;}
   if(d.adminEditSupport){
     const x=(S.adminSupport||[]).find(v=>String(v.id)===String(d.adminEditSupport));if(!x)return;
-    $('#supportContactId').value=x.id;$('#supportRole').value=x.role;$('#supportName').value=x.name;$('#supportUsername').value='@'+x.username;$('#supportAvatar').value=x.avatar_url||'';$('#supportBio').value=x.bio||'';$('#supportOrder').value=x.order||0;$('#supportActive').value=String(x.active!==false);$('#supportFormTitle').textContent='Редактировать контакт';
+    $('#supportContactId').value=x.id;$('#supportUserId').value=x.user_id;$('#supportSelectedUser').textContent=x.name+' · ID '+x.user_id;$('#supportUserSearch').value=x.name;$('#supportRole').value=x.role;$('#supportBio').value=x.bio||'';$('#supportOrder').value=x.order||0;$('#supportActive').value=String(x.active!==false);$('#supportFormTitle').textContent='Редактировать контакт';
     $('#supportRole').scrollIntoView({behavior:'smooth',block:'center'});return;
   }
   if(d.adminDeleteSupport)return sheet('<h2>Удалить контакт?</h2><p>Профиль исчезнет из раздела поддержки.</p><button class="btn wide" data-admin-delete-support-confirm="'+esc(d.adminDeleteSupport)+'">Удалить профиль</button>');
@@ -311,7 +329,7 @@ document.addEventListener('click', e => {
   if (d.h) { root.style.setProperty('--h', d.h); store.set('hue', d.h); return paint(); }
   if (d.info==='support') return act(b,async()=>{
     const result=await api('/api/support');
-    const cards=result.items.map(x=>'<article class="support-profile">'+(x.avatar_url?'<img class="support-avatar" src="'+esc(x.avatar_url)+'" alt="">':'<div class="support-avatar support-avatar-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div class="support-profile-body"><span class="support-role">'+esc(x.role)+'</span><b>'+esc(x.name)+'</b><p>'+esc(x.bio||'Команда Bear Stars')+'</p><a class="btn support-link" href="https://t.me/'+encodeURIComponent(x.username)+'" target="_blank" rel="noopener">Написать @'+esc(x.username)+'</a></div></article>').join('');
+    const cards=result.items.map(x=>'<article class="support-profile">'+(x.avatar_url?'<img class="support-avatar" src="'+esc(x.avatar_url)+'" alt="">':'<div class="support-avatar support-avatar-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div class="support-profile-body"><span class="support-role">'+esc(x.role)+'</span><b>'+esc(x.name)+'</b><p>'+esc(x.bio||'Команда Bear Stars')+'</p>'+(x.username?'<a class="btn support-link" href="https://t.me/'+encodeURIComponent(x.username)+'" target="_blank" rel="noopener">Написать @'+esc(x.username)+'</a>':'<span class="admin-caption">Username не указан</span>')+'</div></article>').join('');
     sheet('<h2>Команда Bear Stars</h2><p class="admin-caption">Выбери специалиста, чтобы связаться напрямую.</p>'+(cards||'<div class="empty">Контакты поддержки пока не добавлены.</div>')+'<p class="admin-caption">Не отправляй никому пароли и коды входа.</p>');
   });
   if (d.info) return sheet(INFO[d.info]);
