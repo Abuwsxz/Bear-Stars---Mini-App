@@ -1,5 +1,5 @@
 import os, json, hmac, hashlib, sqlite3, time, asyncio, re
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlparse
 from aiohttp import web
 from pathlib import Path
 
@@ -511,6 +511,79 @@ async def admin_backup(r):
     )
 
 
+
+def support_items(db, active_only=False):
+    rows = db.execute("SELECT k,v FROM look WHERE k LIKE 'support_contact_%' ORDER BY k").fetchall()
+    items = []
+    for row in rows:
+        try:
+            item = json.loads(row["v"])
+            if isinstance(item, dict) and (not active_only or item.get("active", True)):
+                items.append(item)
+        except (TypeError, ValueError):
+            continue
+    return sorted(items, key=lambda x: (int(x.get("order", 0)), str(x.get("id", ""))))
+
+async def support_contacts(r):
+    with database() as db:
+        return web.json_response({"items": support_items(db, True)})
+
+async def admin_support_contacts(r):
+    require_admin(r)
+    with database() as db:
+        return web.json_response({"items": support_items(db)})
+
+async def admin_save_support_contact(r):
+    require_admin(r)
+    data = await r.json()
+    role = str(data.get("role", "")).strip()[:48]
+    name = str(data.get("name", "")).strip()[:64]
+    username = str(data.get("username", "")).strip().lstrip("@")
+    avatar = str(data.get("avatar_url", "")).strip()
+    bio = str(data.get("bio", "")).strip()[:240]
+    active = data.get("active", True)
+    try:
+        order = int(data.get("order", 0))
+    except (TypeError, ValueError):
+        raise web.HTTPBadRequest(text="Порядок должен быть числом")
+    if not role or not name or not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
+        raise web.HTTPBadRequest(text="Укажи должность, имя и корректный Telegram username")
+    if avatar:
+        parsed = urlparse(avatar)
+        if parsed.scheme != "https" or not parsed.netloc:
+            raise web.HTTPBadRequest(text="Ссылка на аватар должна начинаться с https://")
+    if not isinstance(active, bool):
+        raise web.HTTPBadRequest(text="Некорректный статус профиля")
+    with database() as db:
+        raw_id = data.get("id")
+        if raw_id:
+            contact_id = str(raw_id)
+            if not re.fullmatch(r"[0-9]{1,6}", contact_id):
+                raise web.HTTPBadRequest(text="Некорректный ID профиля")
+            key = "support_contact_" + contact_id
+            if not db.execute("SELECT 1 FROM look WHERE k=?", (key,)).fetchone():
+                raise web.HTTPNotFound(text="Профиль не найден")
+        else:
+            rows = db.execute("SELECT k FROM look WHERE k LIKE 'support_contact_%'").fetchall()
+            ids = [int(m.group(1)) for row in rows if (m := re.fullmatch(r"support_contact_([0-9]+)", row["k"]))]
+            contact_id = str(max(ids, default=0) + 1)
+            key = "support_contact_" + contact_id
+        item = {"id": contact_id, "role": role, "name": name, "username": username,
+                "avatar_url": avatar, "bio": bio, "active": active, "order": order}
+        db.execute("INSERT OR REPLACE INTO look(k,v) VALUES(?,?)", (key, json.dumps(item, ensure_ascii=False)))
+    return web.json_response({"item": item, "message": "Профиль сохранён"})
+
+async def admin_delete_support_contact(r):
+    require_admin(r)
+    cid = str(r.match_info["cid"])
+    if not re.fullmatch(r"[0-9]{1,6}", cid):
+        raise web.HTTPBadRequest(text="Некорректный ID профиля")
+    with database() as db:
+        cur = db.execute("DELETE FROM look WHERE k=?", ("support_contact_" + cid,))
+        if not cur.rowcount:
+            raise web.HTTPNotFound(text="Профиль не найден")
+    return web.json_response({"message": "Профиль удалён"})
+
 async def admin_reset_look(r):
     require_admin(r)
     with database() as db:
@@ -538,6 +611,10 @@ app.router.add_post("/api/admin/broadcast", admin_broadcast)
 app.router.add_post("/api/admin/notify-tasks", admin_notify_tasks)
 app.router.add_get("/api/admin/look", admin_look)
 app.router.add_post("/api/admin/look/reset", admin_reset_look)
+app.router.add_get("/api/support", support_contacts)
+app.router.add_get("/api/admin/support", admin_support_contacts)
+app.router.add_post("/api/admin/support", admin_save_support_contact)
+app.router.add_post("/api/admin/support/{cid}/delete", admin_delete_support_contact)
 app.router.add_get("/api/admin/backup", admin_backup)
 app.router.add_get("/api/me", me)
 app.router.add_get("/api/tasks", tasks)
