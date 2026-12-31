@@ -496,7 +496,7 @@ async def choose_look(c: CallbackQuery):
     await c.answer()
     editing.clear()
     if key == "reset":
-        db.execute("DELETE FROM look")
+        db.execute("DELETE FROM look WHERE k NOT LIKE 'support_contact_%'")
         return await c.message.answer("Сброшено.", reply_markup=PANEL)
     editing[ADMIN] = key
     await c.message.answer("Пришли стикер." if key == "sticker" else
