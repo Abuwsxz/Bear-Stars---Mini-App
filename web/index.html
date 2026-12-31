@@ -7,7 +7,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700&family=Unbounded:wght@500;700&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0..1,0&icon_names=account_balance_wallet,campaign,check_circle,content_copy,contrast,group,home,north_east,person,redeem,schedule,smart_toy,south_west,task_alt&display=block">
-<link rel="stylesheet" href="style-v2.css?v=6">
+<link rel="stylesheet" href="style-v2.css?v=7">
 <script src="config.js?v=20261231123820"></script>
 </head>
 <body>
@@ -42,14 +42,78 @@
   <h2>Оформление</h2><div class="card row"><button class="btn tonal" data-theme-toggle>Светлая / тёмная</button><button class="swatch" data-h="255" aria-label="Фиолетовый"></button><button class="swatch" data-h="217" aria-label="Синий"></button><button class="swatch" data-h="172" aria-label="Бирюзовый"></button></div>
   <div id="adminEntry" hidden><button class="btn wide" data-go="admin">Админ-панель</button></div><h2>Помощь</h2><div class="row"><button class="btn tonal" data-info="rules">Правила</button><button class="btn tonal" data-info="support">Поддержка</button></div></section>
 <section id="admin" class="page">
-<h1>Админ-панель</h1><div id="adminStats" class="stats"></div>
-<h2>Пользователи</h2><div class="admin-search"><input id="adminQuery" maxlength="64" placeholder="Поиск по Telegram ID или имени"><button class="btn" id="adminSearch">Найти</button></div>
+<h1>Админ-панель</h1>
+<h2>БД</h2>
+<div id="adminStats" class="stats"></div>
+<h3 class="admin-subtitle">Пользователи</h3>
+<div class="admin-search"><input id="adminQuery" maxlength="64" placeholder="Поиск по Telegram ID или имени"><button class="btn" id="adminSearch">Найти</button></div>
 <div id="adminUsers"></div><div id="adminUserDetail"></div>
+
+<div class="admin-management">
+  <h2>Управление</h2>
+  <p class="admin-caption">Задания, заявки, промокоды и настройки проекта</p>
+
+  <section class="admin-module">
+    <div class="admin-module-title"><h3>Задания</h3><button class="btn tonal admin-small" data-admin-refresh="camps">Обновить</button></div>
+    <div class="card admin-form">
+      <h4>Создать задание</h4>
+      <label for="campKind">Тип задания</label>
+      <select id="campKind"><option value="channel">Канал</option><option value="chat">Чат</option><option value="bot">Бот</option></select>
+      <label for="campLink">Ссылка на Telegram</label>
+      <input id="campLink" placeholder="https://t.me/channel" autocomplete="off">
+      <label for="campChat">ID канала/чата (только для приватной ссылки или если нужно)</label>
+      <input id="campChat" placeholder="@username или -100..." autocomplete="off">
+      <div class="admin-fields">
+        <div><label for="campPrice">Цена за участника, Stars</label><input id="campPrice" type="number" min="1" step="0.01" placeholder="1"></div>
+        <div><label for="campSlots">Оплаченные места</label><input id="campSlots" type="number" min="1" step="1" placeholder="100"></div>
+      </div>
+      <button class="btn wide" data-admin-create-camp>Создать задание</button>
+    </div>
+    <div id="adminCamps"></div>
+    <button class="btn tonal wide" data-admin-notify-tasks>Оповестить игроков о заданиях</button>
+  </section>
+
+  <section class="admin-module">
+    <div class="admin-module-title"><h3>Заявки на вывод</h3><button class="btn tonal admin-small" data-admin-refresh="outs">Обновить</button></div>
+    <div id="adminOuts"></div>
+    <p class="admin-caption">Перед нажатием «Выплачено» сначала отправь подарок вручную. Кнопка только меняет статус заявки.</p>
+  </section>
+
+  <section class="admin-module">
+    <div class="admin-module-title"><h3>Промокоды</h3><button class="btn tonal admin-small" data-admin-refresh="promos">Обновить</button></div>
+    <div class="card admin-form">
+      <h4>Создать промокод</h4>
+      <label for="promoAdminCode">Код</label><input id="promoAdminCode" maxlength="40" placeholder="BEAR2027" autocapitalize="characters">
+      <div class="admin-fields">
+        <div><label for="promoAdminAmount">Награда, Stars</label><input id="promoAdminAmount" type="number" min="0.01" step="0.01" placeholder="1"></div>
+        <div><label for="promoAdminUses">Активаций</label><input id="promoAdminUses" type="number" min="1" step="1" placeholder="100"></div>
+      </div>
+      <button class="btn wide" data-admin-create-promo>Создать промокод</button>
+    </div>
+    <div id="adminPromos"></div>
+  </section>
+
+  <section class="admin-module">
+    <h3>Рассылка</h3>
+    <div class="card admin-form">
+      <label for="adminBroadcastText">Сообщение всем активным пользователям</label>
+      <textarea id="adminBroadcastText" rows="4" maxlength="3500" placeholder="Текст сообщения..."></textarea>
+      <button class="btn wide" data-admin-broadcast>Проверить и отправить</button>
+    </div>
+  </section>
+
+  <section class="admin-module">
+    <div class="admin-module-title"><h3>Оформление</h3><button class="btn tonal admin-small" data-admin-refresh="look">Обновить</button></div>
+    <div id="adminLook"></div>
+    <p class="admin-caption">Новые премиум-эмодзи и стикер приветствия пока задаются через Telegram-бота. Здесь можно посмотреть сохранённые настройки и сбросить их.</p>
+    <button class="btn tonal wide" data-admin-reset-look>Сбросить оформление</button>
+  </section>
+</div>
 </section>
 </main>
 <nav><button class="on" data-go="home"><i>home</i>Главная</button><button data-go="tasks"><i>task_alt</i>Задания</button><button data-go="wallet"><i>account_balance_wallet</i>Кошелёк</button><button data-go="referrals"><i>group</i>Рефералы</button><button data-go="profile"><i>person</i>Профиль</button></nav>
 <dialog id="sheet"></dialog>
 <div id="toast" role="status"></div>
-<script src="app.js?v=7"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
