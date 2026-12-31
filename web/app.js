@@ -155,6 +155,17 @@ async function loadAdminUsers(q=''){
  $('#adminUsers').innerHTML=d.items.length?d.items.map(u=>'<button class="item admin-user" data-admin-user="'+esc(u.id)+'"><i>person</i><span><b>'+esc(u.name)+'</b><small>ID '+esc(u.id)+' · '+(u.banned?'Заблокирован':'Активен')+'</small></span><strong>'+esc(money(u.balance))+' ★</strong></button>').join(''):'<div class="empty">Пользователи не найдены.</div>';
 }
 
+async function loadAdminSupportContacts(){
+ const d=await api('/api/admin/support');
+ S.adminSupport=d.items;
+ $('#adminSupportContacts').innerHTML=d.items.length?d.items.map(x=>'<article class="card admin-record"><div class="admin-support-head">'+(x.avatar_url?'<img src="'+esc(x.avatar_url)+'" alt="">':'<div class="admin-support-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div><b>'+esc(x.name)+'</b><small>'+esc(x.role)+' · @'+esc(x.username)+'</small></div></div><p>'+esc(x.bio||'Описание не добавлено')+'</p><div class="admin-meta">'+(x.active?'Показывается':'Скрыт')+' · Порядок: '+esc(x.order)+'</div><div class="row"><button class="btn tonal" data-admin-edit-support="'+esc(x.id)+'">Изменить</button><button class="btn tonal" data-admin-delete-support="'+esc(x.id)+'">Удалить</button></div></article>').join(''):'<div class="empty">Контакты ещё не добавлены.</div>';
+}
+
+function clearSupportForm(){
+ ['supportContactId','supportRole','supportName','supportUsername','supportAvatar','supportBio'].forEach(id=>$('#'+id).value='');
+ $('#supportOrder').value='0';$('#supportActive').value='true';$('#supportFormTitle').textContent='Добавить контакт';
+}
+
 async function loadAdminManagement(){
  const [camps,outs,promos,look]=await Promise.all([
   api('/api/admin/camps'),api('/api/admin/outs'),api('/api/admin/promos'),api('/api/admin/look')
@@ -162,7 +173,9 @@ async function loadAdminManagement(){
  $('#adminCamps').innerHTML=camps.items.length?camps.items.map(c=>'<article class="card admin-record"><div class="admin-record-head"><b>Задание #'+esc(c.id)+'</b><span class="admin-status '+(c.active?'active':'off')+'">'+(c.active?'Активно':'Отключено')+'</span></div><p>'+esc(c.link)+'</p><div class="admin-meta">Цена: '+money(c.price)+' Stars · Места: '+esc(c.used)+' / '+esc(c.slots)+' · Свободно: '+esc(c.free)+'</div>'+(c.active?'<button class="btn tonal wide" data-admin-stop-camp="'+esc(c.id)+'">Отключить задание</button>':'')+'</article>').join(''):'<div class="empty">Заданий пока нет.</div>';
  $('#adminOuts').innerHTML=outs.items.length?outs.items.map(o=>'<article class="card admin-record"><div class="admin-record-head"><b>Заявка #'+esc(o.id)+'</b><b>'+money(o.amount)+' Stars</b></div><p>'+esc(o.name)+' · ID '+esc(o.user)+'</p><div class="admin-meta">Приглашено друзей: '+esc(o.ref_paid)+'</div><div class="row"><button class="btn" data-admin-out="paid" data-oid="'+esc(o.id)+'">Выплачено</button><button class="btn tonal" data-admin-out="no" data-oid="'+esc(o.id)+'">Отклонить</button></div></article>').join(''):'<div class="empty">Ожидающих заявок нет.</div>';
  $('#adminPromos').innerHTML=promos.items.length?promos.items.map(p=>'<article class="item admin-promo"><i>redeem</i><div><b>'+esc(p.code)+'</b><small>'+money(p.amount)+' Stars · Осталось активаций: '+esc(p.uses)+'</small></div><button class="btn tonal admin-small" data-admin-delete-promo="'+encodeURIComponent(p.code)+'">Удалить</button></article>').join(''):'<div class="empty">Промокодов пока нет.</div>';
- $('#adminLook').innerHTML=look.items.length?look.items.map(x=>'<div class="item"><i>palette</i><div><b>'+esc(x.key)+'</b><small>'+esc(x.key==='sticker'?'Стикер приветствия':'Премиум-эмодзи')+' · настройка сохранена</small></div></div>').join(''):'<div class="empty">Используются стандартные настройки оформления.</div>';
+ const lookItems=look.items.filter(x=>!String(x.key).startsWith('support_contact_'));
+ $('#adminLook').innerHTML=lookItems.length?lookItems.map(x=>'<div class="item"><i>palette</i><div><b>'+esc(x.key)+'</b><small>'+esc(x.key==='sticker'?'Стикер приветствия':'Премиум-эмодзи')+' · настройка сохранена</small></div></div>').join(''):'<div class="empty">Используются стандартные настройки оформления.</div>';
+ await loadAdminSupportContacts();
 }
 
 async function loadAdminUser(uid){
@@ -208,8 +221,7 @@ async function act(button, job) {
 }
 
 const INFO = {
-  rules: '<h2>Правила</h2><p>Выполняй задания честно. Накрутка, мультиаккаунты и обход проверок могут привести к блокировке.</p>',
-  support: '<h2>Поддержка</h2><p>Контакт поддержки пока не настроен. Никому не отправляй пароли и коды входа.</p>'
+  rules: '<h2>Правила</h2><p>Выполняй задания честно. Накрутка, мультиаккаунты и обход проверок могут привести к блокировке.</p>'
 };
 
 document.addEventListener('click', e => {
@@ -249,6 +261,18 @@ document.addEventListener('click', e => {
     await api('/api/admin/promos/'+encodeURIComponent(code)+'/delete',{});
     toast('Промокод удалён');await loadAdminManagement();
   });
+  if('adminSaveSupport' in d)return act(b,async()=>{
+    const payload={id:$('#supportContactId').value||undefined,role:$('#supportRole').value.trim(),name:$('#supportName').value.trim(),username:$('#supportUsername').value.trim(),avatar_url:$('#supportAvatar').value.trim(),bio:$('#supportBio').value.trim(),order:$('#supportOrder').value,active:$('#supportActive').value==='true'};
+    await api('/api/admin/support',payload);clearSupportForm();toast('Профиль сохранён');await loadAdminSupportContacts();
+  });
+  if('adminClearSupportForm' in d){clearSupportForm();return;}
+  if(d.adminEditSupport){
+    const x=(S.adminSupport||[]).find(v=>String(v.id)===String(d.adminEditSupport));if(!x)return;
+    $('#supportContactId').value=x.id;$('#supportRole').value=x.role;$('#supportName').value=x.name;$('#supportUsername').value='@'+x.username;$('#supportAvatar').value=x.avatar_url||'';$('#supportBio').value=x.bio||'';$('#supportOrder').value=x.order||0;$('#supportActive').value=String(x.active!==false);$('#supportFormTitle').textContent='Редактировать контакт';
+    $('#supportRole').scrollIntoView({behavior:'smooth',block:'center'});return;
+  }
+  if(d.adminDeleteSupport)return sheet('<h2>Удалить контакт?</h2><p>Профиль исчезнет из раздела поддержки.</p><button class="btn wide" data-admin-delete-support-confirm="'+esc(d.adminDeleteSupport)+'">Удалить профиль</button>');
+  if(d.adminDeleteSupportConfirm)return act(b,async()=>{await api('/api/admin/support/'+encodeURIComponent(d.adminDeleteSupportConfirm)+'/delete',{});$('#sheet').close();toast('Контакт удалён');await loadAdminSupportContacts();});
   if(d.adminRefresh)return act(b,loadAdminManagement);
   if('adminBroadcast' in d){
     const message=$('#adminBroadcastText').value.trim();
@@ -285,6 +309,11 @@ document.addEventListener('click', e => {
     return paint();
   }
   if (d.h) { root.style.setProperty('--h', d.h); store.set('hue', d.h); return paint(); }
+  if (d.info==='support') return act(b,async()=>{
+    const result=await api('/api/support');
+    const cards=result.items.map(x=>'<article class="support-profile">'+(x.avatar_url?'<img class="support-avatar" src="'+esc(x.avatar_url)+'" alt="">':'<div class="support-avatar support-avatar-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div class="support-profile-body"><span class="support-role">'+esc(x.role)+'</span><b>'+esc(x.name)+'</b><p>'+esc(x.bio||'Команда Bear Stars')+'</p><a class="btn support-link" href="https://t.me/'+encodeURIComponent(x.username)+'" target="_blank" rel="noopener">Написать @'+esc(x.username)+'</a></div></article>').join('');
+    sheet('<h2>Команда Bear Stars</h2><p class="admin-caption">Выбери специалиста, чтобы связаться напрямую.</p>'+(cards||'<div class="empty">Контакты поддержки пока не добавлены.</div>')+'<p class="admin-caption">Не отправляй никому пароли и коды входа.</p>');
+  });
   if (d.info) return sheet(INFO[d.info]);
   if ('promo' in d) return sheet('<h2>Промокод</h2><input id="code" maxlength="40" placeholder="Введи код" autocomplete="off" autocapitalize="characters"><button class="btn wide" data-redeem>Активировать</button>');
   if ('retry' in d) return act(b, load);
