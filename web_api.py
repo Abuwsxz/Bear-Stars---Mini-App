@@ -587,7 +587,7 @@ async def admin_delete_support_contact(r):
 async def admin_reset_look(r):
     require_admin(r)
     with database() as db:
-        db.execute("DELETE FROM look")
+        db.execute("DELETE FROM look WHERE k NOT LIKE 'support_contact_%'")
     return web.json_response({"message":"Оформление сброшено"})
 
 app = web.Application(middlewares=[cors, security])
