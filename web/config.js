@@ -1,2 +1,2 @@
 // Automatically updated by the Bear Stars Termux launcher.
-window.BEAR_STARS_API = "https://routers-reproduction-generous-pressing.trycloudflare.com";
+window.BEAR_STARS_API = "https://gear-wiley-wagner-framework.trycloudflare.com";
