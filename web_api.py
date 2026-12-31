@@ -546,7 +546,7 @@ async def enrich_support_items(items):
                 result.append({"id":item.get("id"),"user_id":uid,"role":item.get("role",""),
                     "name":name,"username":username,"bio":item.get("bio",""),
                     "active":item.get("active",True),"order":item.get("order",0),
-                    "avatar_url":f"/api/support/avatar/{uid}"})
+                    "avatar_url":f"/support-avatar/{uid}"})
     finally:
         await bot.session.close()
     return result
@@ -554,8 +554,17 @@ async def enrich_support_items(items):
 async def support_avatar(r):
     uid = int(r.match_info["uid"])
     with database() as db:
-        if not db.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
-            raise web.HTTPNotFound(text="Пользователь не найден")
+        rows = db.execute("SELECT v FROM look WHERE k LIKE 'support_contact_%'").fetchall()
+        allowed = False
+        for row in rows:
+            try:
+                if int(json.loads(row["v"]).get("user_id", 0)) == uid:
+                    allowed = True
+                    break
+            except (TypeError, ValueError, AttributeError):
+                continue
+        if not allowed:
+            raise web.HTTPNotFound(text="Аватар контакта не найден")
     from aiogram import Bot
     bot = Bot(TOKEN)
     try:
@@ -657,7 +666,7 @@ app.router.add_post("/api/admin/notify-tasks", admin_notify_tasks)
 app.router.add_get("/api/admin/look", admin_look)
 app.router.add_post("/api/admin/look/reset", admin_reset_look)
 app.router.add_get("/api/support", support_contacts)
-app.router.add_get("/api/support/avatar/{uid}", support_avatar)
+app.router.add_get("/support-avatar/{uid}", support_avatar)
 app.router.add_get("/api/admin/support", admin_support_contacts)
 app.router.add_post("/api/admin/support", admin_save_support_contact)
 app.router.add_post("/api/admin/support/{cid}/delete", admin_delete_support_contact)
