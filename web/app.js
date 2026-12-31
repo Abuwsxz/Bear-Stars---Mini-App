@@ -27,8 +27,17 @@ async function api(path, body) {
     headers: { 'X-Telegram-Init-Data': tg.initData, ...(body && { 'Content-Type': 'application/json' }) },
     body: body && JSON.stringify(body)
   });
-  const data = await res.json().catch(() => null);
-  if (!res.ok || !data) throw new Error(typeof typeof data?.detail === 'string' ? data.detail : data?.error || data?.message || `Ошибка сервера (${res.status})`);
+
+  const raw = await res.text();
+  let data = null;
+  try { data = raw ? JSON.parse(raw) : null; } catch {}
+
+  if (!res.ok || !data) {
+    const message = data && typeof data === 'object'
+      ? data.detail || data.error || data.message
+      : raw;
+    throw new Error(message || `Ошибка сервера (${res.status})`);
+  }
   return data;
 }
 

@@ -93,3 +93,21 @@ input{width:100%;height:56px;padding:0 16px;border-radius:14px;background:var(--
 .admin-detail{margin-top:20px}.admin-detail p{margin:8px 0;color:var(--onv)}.admin-edit{display:grid;gap:8px;margin:16px 0}
 .admin-edit select{height:48px;padding:0 12px;border-radius:12px;background:var(--sc);color:var(--on);border:1px solid var(--ol)}
 #adminEntry{margin:18px 0}
+
+/* Prevent accidental text selection on the Mini App */
+html, body, body * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input, textarea, select, [contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+#link {
+  -webkit-user-select: all;
+  user-select: all;
+}

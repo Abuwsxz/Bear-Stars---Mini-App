@@ -208,7 +208,7 @@ async def create_withdrawal(r):
 async def promo(r):
     uid = r["uid"]
     data = await r.json()
-    code = str(data.get("code","")).strip()
+    code = str(data.get("code","")).strip().upper()
     with database() as db:
         u = db.execute("SELECT id FROM users WHERE id=?", (uid,)).fetchone()
         if not u:

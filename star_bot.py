@@ -388,7 +388,7 @@ async def got_shot(m: Message, bot: Bot):
 
 @user_r.message(Command("promo"))
 async def promo(m: Message, command: CommandObject):
-    uid, code = m.from_user.id, (command.args or "").strip()
+    uid, code = m.from_user.id, (command.args or "").strip().upper()
     amount = one("SELECT amount FROM promos WHERE code=? AND uses>0", code)
     if not amount or done_count(uid) < 1:
         return await m.answer("Код недоступен (нужно хотя бы 1 выполненное задание).")
@@ -442,7 +442,7 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
             db.execute("UPDATE users SET banned=? WHERE id=?", (int(cmd == "ban"), int(args[0])))
             text = "Готово."
         elif cmd == "newpromo":
-            code, amount, uses = args[0], round(float(args[1]) * 100), int(args[2])
+            code, amount, uses = args[0].strip().upper(), round(float(args[1]) * 100), int(args[2])
             if amount <= 0 or uses <= 0:
                 return await m.answer("Сумма и количество использований должны быть больше нуля.")
             db.execute("INSERT INTO promos VALUES(?,?,?)", (code, amount, uses))
