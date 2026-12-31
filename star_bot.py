@@ -401,6 +401,7 @@ async def promo(m: Message, command: CommandObject):
 HELP = """Админ-панель. Ещё команды:
 /ban ID, /unban ID
 /newpromo КОД сумма количество
+/delpromo КОД
 /send текст
 /backup"""
 
@@ -409,7 +410,7 @@ PANEL = kb([button("➕ Добавить задание", "adm:add")], [button("
            [button("🎨 Оформление", "adm:look")])
 KINDS = {"channel": "канал", "chat": "чат", "bot": "бот"}
 
-@admin_r.message(Command("admin", "camps", "outs", "stats", "ban", "unban", "newpromo", "send", "backup"))
+@admin_r.message(Command("admin", "camps", "outs", "stats", "ban", "unban", "newpromo", "delpromo", "send", "backup"))
 async def admin(m: Message, command: CommandObject, bot: Bot):
     cmd, args = command.command, (command.args or "").split()
     if cmd == "admin":
@@ -447,6 +448,12 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
                 return await m.answer("Сумма и количество использований должны быть больше нуля.")
             db.execute("INSERT INTO promos VALUES(?,?,?)", (code, amount, uses))
             text = "Код создан."
+        elif cmd == "delpromo":
+            if not args:
+                return await m.answer("Использование: /delpromo КОД")
+            code = args[0].strip().upper()
+            cur = db.execute("DELETE FROM promos WHERE code=?", (code,))
+            text = "Промокод удалён." if cur.rowcount else "Такого промокода нет."
         elif cmd == "send":
             msg, sent = html.escape(command.args or ""), 0
             if not msg:
