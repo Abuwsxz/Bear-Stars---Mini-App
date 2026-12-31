@@ -265,6 +265,15 @@ document.addEventListener('click', e => {
     const r=await api('/api/admin/notify-tasks',{});
     toast(r.message); 
   });
+  if('adminBackup' in d)return act(b,async()=>{
+    const res=await fetch((window.BEAR_STARS_API||'')+'/api/admin/backup',{headers:{'X-Telegram-Init-Data':tg.initData}});
+    if(!res.ok){const message=await res.text();throw new Error(message||'Не удалось скачать резервную копию');}
+    const blob=await res.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a');a.href=url;a.download='bear-stars-backup.sqlite3';a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+    toast('Резервная копия скачана');
+  });
   if('adminResetLook' in d)return sheet('<h2>Сбросить оформление?</h2><p>Все сохранённые премиум-эмодзи и стикер приветствия будут удалены.</p><button class="btn wide" data-admin-reset-look-confirm>Сбросить</button>');
   if('adminResetLookConfirm' in d)return act(b,async()=>{
     await api('/api/admin/look/reset',{});
