@@ -222,7 +222,7 @@ document.addEventListener('click', e => {
   if(d.adminBalance)return act(b,async()=>{const amount=Number($('#adminBalanceAmount').value);if(!Number.isFinite(amount)||amount<0)throw new Error('Укажи корректную сумму.');await api('/api/admin/users/'+encodeURIComponent(d.adminBalance)+'/balance',{action:$('#adminBalanceAction').value,amount});toast('Баланс обновлён');await loadAdminUser(d.adminBalance);await loadAdmin();});
   if(d.adminBan)return act(b,async()=>{const banned=d.adminBan==='ban';await api('/api/admin/users/'+encodeURIComponent(b.dataset.uid)+'/ban',{banned});toast(banned?'Пользователь заблокирован':'Блокировка снята');await loadAdminUser(b.dataset.uid);await loadAdminUsers($('#adminQuery').value.trim());});
 
-  if(d.adminCreateCamp)return act(b,async()=>{
+  if('adminCreateCamp' in d)return act(b,async()=>{
     const payload={kind:$('#campKind').value,link:$('#campLink').value.trim(),chat_id:$('#campChat').value.trim(),price:$('#campPrice').value,slots:$('#campSlots').value};
     const r=await api('/api/admin/camps',payload);
     toast('Задание #'+r.id+' создано');
@@ -238,7 +238,7 @@ document.addEventListener('click', e => {
     toast(d.adminOut==='paid'?'Заявка отмечена выплаченной':'Заявка отклонена, сумма возвращена');
     await loadAdminManagement();await loadAdmin();
   });
-  if(d.adminCreatePromo)return act(b,async()=>{
+  if('adminCreatePromo' in d)return act(b,async()=>{
     const payload={code:$('#promoAdminCode').value.trim().toUpperCase(),amount:$('#promoAdminAmount').value,uses:$('#promoAdminUses').value};
     await api('/api/admin/promos',payload);
     toast('Промокод создан');$('#promoAdminCode').value='';$('#promoAdminAmount').value='';$('#promoAdminUses').value='';
