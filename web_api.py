@@ -321,7 +321,7 @@ async def admin_create_camp(r):
     try:
         price = round(float(data.get("price")) * 100)
         slots = int(data.get("slots"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise web.HTTPBadRequest(text="Проверь цену и количество мест")
     if kind not in ("channel","chat","bot"):
         raise web.HTTPBadRequest(text="Неизвестный тип задания")
@@ -427,7 +427,7 @@ async def admin_create_promo(r):
     try:
         amount = round(float(data.get("amount"))*100)
         uses = int(data.get("uses"))
-    except (TypeError,ValueError):
+    except (TypeError,ValueError,OverflowError):
         raise web.HTTPBadRequest(text="Проверь сумму и количество активаций")
     if not re.fullmatch(r"[A-Z0-9_-]{3,40}", code):
         raise web.HTTPBadRequest(text="Код: 3–40 символов, только латиница, цифры, _ и -")
@@ -500,6 +500,17 @@ async def admin_look(r):
         rows = db.execute("SELECT k,v FROM look ORDER BY k").fetchall()
     return web.json_response({"items":[{"key":x["k"],"value":x["v"]} for x in rows]})
 
+async def admin_backup(r):
+    require_admin(r)
+    path = Path(DB).expanduser().resolve()
+    if not path.is_file():
+        raise web.HTTPNotFound(text="Файл базы данных не найден")
+    return web.FileResponse(
+        path,
+        headers={"Content-Disposition": 'attachment; filename="bear-stars-backup.sqlite3"'}
+    )
+
+
 async def admin_reset_look(r):
     require_admin(r)
     with database() as db:
@@ -527,6 +538,7 @@ app.router.add_post("/api/admin/broadcast", admin_broadcast)
 app.router.add_post("/api/admin/notify-tasks", admin_notify_tasks)
 app.router.add_get("/api/admin/look", admin_look)
 app.router.add_post("/api/admin/look/reset", admin_reset_look)
+app.router.add_get("/api/admin/backup", admin_backup)
 app.router.add_get("/api/me", me)
 app.router.add_get("/api/tasks", tasks)
 app.router.add_post("/api/tasks/{id}/start", start_task)
