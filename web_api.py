@@ -1,4 +1,4 @@
-import os, json, hmac, hashlib, sqlite3, time, asyncio, re
+import os, json, hmac, hashlib, sqlite3, time, asyncio, re, io
 from urllib.parse import parse_qsl, urlparse
 from aiohttp import web
 from pathlib import Path
@@ -524,37 +524,83 @@ def support_items(db, active_only=False):
             continue
     return sorted(items, key=lambda x: (int(x.get("order", 0)), str(x.get("id", ""))))
 
+async def enrich_support_items(items):
+    from aiogram import Bot
+    bot = Bot(TOKEN)
+    result = []
+    try:
+        with database() as db:
+            for item in items:
+                uid = int(item.get("user_id", 0))
+                u = db.execute("SELECT name FROM users WHERE id=?", (uid,)).fetchone()
+                if not u:
+                    continue
+                name = u["name"] or "Пользователь"
+                username = ""
+                try:
+                    chat = await bot.get_chat(uid)
+                    name = chat.first_name or name
+                    username = chat.username or ""
+                except Exception:
+                    pass
+                result.append({"id":item.get("id"),"user_id":uid,"role":item.get("role",""),
+                    "name":name,"username":username,"bio":item.get("bio",""),
+                    "active":item.get("active",True),"order":item.get("order",0),
+                    "avatar_url":f"/api/support/avatar/{uid}"})
+    finally:
+        await bot.session.close()
+    return result
+
+async def support_avatar(r):
+    uid = int(r.match_info["uid"])
+    with database() as db:
+        if not db.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
+            raise web.HTTPNotFound(text="Пользователь не найден")
+    from aiogram import Bot
+    bot = Bot(TOKEN)
+    try:
+        photos = await bot.get_user_profile_photos(uid, limit=1)
+        if not photos.photos or not photos.photos[0]:
+            raise web.HTTPNotFound(text="У пользователя нет фотографии профиля")
+        file = await bot.get_file(photos.photos[0][-1].file_id)
+        if not file.file_path:
+            raise web.HTTPNotFound(text="Фото профиля недоступно")
+        data = io.BytesIO()
+        await bot.download_file(file.file_path, destination=data)
+        return web.Response(body=data.getvalue(), content_type="image/jpeg",
+                            headers={"Cache-Control":"public, max-age=300"})
+    finally:
+        await bot.session.close()
+
 async def support_contacts(r):
     with database() as db:
-        return web.json_response({"items": support_items(db, True)})
+        items = support_items(db, True)
+    return web.json_response({"items":await enrich_support_items(items)})
 
 async def admin_support_contacts(r):
     require_admin(r)
     with database() as db:
-        return web.json_response({"items": support_items(db)})
+        items = support_items(db)
+    return web.json_response({"items":await enrich_support_items(items)})
 
 async def admin_save_support_contact(r):
     require_admin(r)
     data = await r.json()
     role = str(data.get("role", "")).strip()[:48]
-    name = str(data.get("name", "")).strip()[:64]
-    username = str(data.get("username", "")).strip().lstrip("@")
-    avatar = str(data.get("avatar_url", "")).strip()
     bio = str(data.get("bio", "")).strip()[:240]
     active = data.get("active", True)
     try:
         order = int(data.get("order", 0))
-    except (TypeError, ValueError):
-        raise web.HTTPBadRequest(text="Порядок должен быть числом")
-    if not role or not name or not re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
-        raise web.HTTPBadRequest(text="Укажи должность, имя и корректный Telegram username")
-    if avatar:
-        parsed = urlparse(avatar)
-        if parsed.scheme != "https" or not parsed.netloc:
-            raise web.HTTPBadRequest(text="Ссылка на аватар должна начинаться с https://")
+        uid = int(data.get("user_id", 0))
+    except (TypeError, ValueError, OverflowError):
+        raise web.HTTPBadRequest(text="Выбери зарегистрированного пользователя и укажи порядок")
+    if not role or uid <= 0:
+        raise web.HTTPBadRequest(text="Выбери пользователя и укажи должность")
     if not isinstance(active, bool):
         raise web.HTTPBadRequest(text="Некорректный статус профиля")
     with database() as db:
+        if not db.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
+            raise web.HTTPBadRequest(text="Этот пользователь ещё не зарегистрирован в Bear Stars")
         raw_id = data.get("id")
         if raw_id:
             contact_id = str(raw_id)
@@ -568,10 +614,9 @@ async def admin_save_support_contact(r):
             ids = [int(m.group(1)) for row in rows if (m := re.fullmatch(r"support_contact_([0-9]+)", row["k"]))]
             contact_id = str(max(ids, default=0) + 1)
             key = "support_contact_" + contact_id
-        item = {"id": contact_id, "role": role, "name": name, "username": username,
-                "avatar_url": avatar, "bio": bio, "active": active, "order": order}
-        db.execute("INSERT OR REPLACE INTO look(k,v) VALUES(?,?)", (key, json.dumps(item, ensure_ascii=False)))
-    return web.json_response({"item": item, "message": "Профиль сохранён"})
+        item = {"id":contact_id,"user_id":uid,"role":role,"bio":bio,"active":active,"order":order}
+        db.execute("INSERT OR REPLACE INTO look(k,v) VALUES(?,?)",(key,json.dumps(item,ensure_ascii=False)))
+    return web.json_response({"item":item,"message":"Профиль сохранён"})
 
 async def admin_delete_support_contact(r):
     require_admin(r)
@@ -579,10 +624,10 @@ async def admin_delete_support_contact(r):
     if not re.fullmatch(r"[0-9]{1,6}", cid):
         raise web.HTTPBadRequest(text="Некорректный ID профиля")
     with database() as db:
-        cur = db.execute("DELETE FROM look WHERE k=?", ("support_contact_" + cid,))
+        cur = db.execute("DELETE FROM look WHERE k=?",("support_contact_"+cid,))
         if not cur.rowcount:
             raise web.HTTPNotFound(text="Профиль не найден")
-    return web.json_response({"message": "Профиль удалён"})
+    return web.json_response({"message":"Профиль удалён"})
 
 async def admin_reset_look(r):
     require_admin(r)
@@ -612,6 +657,7 @@ app.router.add_post("/api/admin/notify-tasks", admin_notify_tasks)
 app.router.add_get("/api/admin/look", admin_look)
 app.router.add_post("/api/admin/look/reset", admin_reset_look)
 app.router.add_get("/api/support", support_contacts)
+app.router.add_get("/api/support/avatar/{uid}", support_avatar)
 app.router.add_get("/api/admin/support", admin_support_contacts)
 app.router.add_post("/api/admin/support", admin_save_support_contact)
 app.router.add_post("/api/admin/support/{cid}/delete", admin_delete_support_contact)
