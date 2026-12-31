@@ -115,10 +115,12 @@
     <div class="card admin-form">
       <h4 id="supportFormTitle">Добавить контакт</h4>
       <input id="supportContactId" type="hidden">
+      <label for="supportUserSearch">Зарегистрированный пользователь</label>
+      <div class="row"><input id="supportUserSearch" placeholder="Имя или Telegram ID"><button class="btn tonal admin-small" data-admin-search-support-user>Найти</button></div>
+      <div id="supportUserResults"></div>
+      <input id="supportUserId" type="hidden">
+      <p id="supportSelectedUser" class="admin-caption">Пользователь не выбран</p>
       <label for="supportRole">Должность</label><input id="supportRole" maxlength="48" placeholder="Владелец проекта">
-      <label for="supportName">Имя / отображаемое имя</label><input id="supportName" maxlength="64" placeholder="Имя">
-      <label for="supportUsername">Telegram username</label><input id="supportUsername" maxlength="33" placeholder="@username">
-      <label for="supportAvatar">Ссылка на аватар (HTTPS)</label><input id="supportAvatar" type="url" placeholder="https://...">
       <label for="supportBio">Короткое описание</label><textarea id="supportBio" maxlength="240" rows="3" placeholder="Чем занимается этот контакт"></textarea>
       <div class="admin-fields">
         <div><label for="supportOrder">Порядок отображения</label><input id="supportOrder" type="number" step="1" value="0"></div>
@@ -141,6 +143,6 @@
 <nav><button class="on" data-go="home"><i>home</i>Главная</button><button data-go="tasks"><i>task_alt</i>Задания</button><button data-go="wallet"><i>account_balance_wallet</i>Кошелёк</button><button data-go="referrals"><i>group</i>Рефералы</button><button data-go="profile"><i>person</i>Профиль</button></nav>
 <dialog id="sheet"></dialog>
 <div id="toast" role="status"></div>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
