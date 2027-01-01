@@ -390,6 +390,98 @@ async def admin_db_table(r):
         "names": names, "total": total, "page": page, "pages": max(1, -(-total // DB_PAGE))})
 
 
+# ---------- рефералы: просмотр и правка ----------
+# Числа всегда считаются по живым связям users.ref и ref_log, поэтому везде совпадают.
+# ref_log.ref = 0: друг снят с зачёта вручную, автоматически за него больше не платим.
+
+REFS = """SELECT u.id, u.name, u.balance, u.banned, u.ref,
+    (SELECT COUNT(*) FROM users f WHERE f.ref=u.id) invited,
+    (SELECT COUNT(*) FROM ref_log l WHERE l.ref=u.id) counted FROM users u"""
+
+
+def ref_json(x):
+    return {"id": x["id"], "name": x["name"] or "Без имени", "invited": x["invited"], "counted": x["counted"],
+            "earned": x["counted"] * REF_REWARD / 100, "balance": x["balance"] / 100, "banned": bool(x["banned"])}
+
+
+async def admin_refs(r):
+    q = r.query.get("q", "").strip().lower()[:64]
+    page = integer(r.query.get("page", 0), 0, 1_000_000, "Некорректная страница")
+    sort = "counted" if r.query.get("sort") == "counted" else "invited"
+    with session() as db:
+        rows = [x for x in db.execute(f"SELECT * FROM ({REFS}) ORDER BY {sort} DESC, invited DESC, id DESC")
+                if (q in str(x["id"]) or q in (x["name"] or "").lower() if q else x["invited"] or x["counted"])]
+        linked = one(db, "SELECT COUNT(*) FROM users WHERE ref IS NOT NULL")
+    return web.json_response({"items": [ref_json(x) for x in rows[page * DB_PAGE:(page + 1) * DB_PAGE]],
+                              "total": len(rows), "pages": max(1, -(-len(rows) // DB_PAGE)), "linked": linked})
+
+
+def ref_card(db, uid):
+    x = db.execute(f"SELECT * FROM ({REFS}) WHERE id=?", (uid,)).fetchone()
+    if not x:
+        raise web.HTTPNotFound(text="Пользователь не найден")
+    friends = db.execute("""SELECT u.id, u.name, u.banned, l.ref counted_for,
+        (SELECT COUNT(*) FROM tasks t WHERE t.user=u.id AND t.status='done') tasks
+        FROM users u LEFT JOIN ref_log l ON l.friend=u.id WHERE u.ref=? ORDER BY u.id DESC LIMIT 300""", (uid,)).fetchall()
+    return {**ref_json(x), "reward": REF_REWARD / 100, "tasks_needed": REF_TASKS,
+            "inviter": {"id": x["ref"], "name": one(db, "SELECT name FROM users WHERE id=?", x["ref"])} if x["ref"] else None,
+            "friends": [{"id": f["id"], "name": f["name"] or "Без имени", "banned": bool(f["banned"]), "tasks": f["tasks"],
+                         "counted": f["counted_for"] == uid, "removed": f["counted_for"] == 0} for f in friends]}
+
+
+async def admin_ref_user(r):
+    with session() as db:
+        return web.json_response(ref_card(db, int(r.match_info["uid"])))
+
+
+async def admin_ref_edit(r):
+    uid, data = int(r.match_info["uid"]), await body(r)
+    friend = integer(data.get("friend"), 1, 10 ** 18 - 1, "Укажи Telegram ID друга цифрами")
+    action, pay = data.get("action"), data.get("money") is True
+    if action not in ("link", "unlink", "count", "uncount"):
+        raise Refused("Неизвестное действие")
+    with session() as db, tx(db):
+        person = db.execute("SELECT id,name,ref FROM users WHERE id=?", (friend,)).fetchone()
+        if one(db, "SELECT 1 FROM users WHERE id=?", uid) is None or not person:
+            raise Refused("Такого игрока нет в базе: он должен сначала запустить бота")
+        counted = one(db, "SELECT ref FROM ref_log WHERE friend=?", friend)
+        change = 0
+        if action == "link":
+            if person["ref"] == uid:
+                raise Refused("Этот друг уже привязан")
+            if person["ref"]:
+                raise Refused(f"Его пригласил другой игрок: {person['ref']}. Сначала отвяжи его там")
+            up, seen = uid, set()
+            while up and up not in seen:            # друг не может оказаться выше по цепочке
+                if up == friend:
+                    raise Refused("Так нельзя: получится круг из приглашений")
+                seen.add(up)
+                up = one(db, "SELECT ref FROM users WHERE id=?", up)
+            db.execute("UPDATE users SET ref=? WHERE id=?", (uid, friend))
+        else:
+            if person["ref"] != uid:
+                raise Refused("Этот друг не привязан к игроку. Обнови список")
+            if action == "count":
+                if counted:
+                    raise Refused("Этот друг уже засчитан")
+                db.execute("INSERT INTO ref_log(ref,friend,ts) VALUES(?,?,?) ON CONFLICT(friend) DO UPDATE SET ref=excluded.ref, ts=excluded.ts",
+                           (uid, friend, int(time.time())))
+                change = 1
+            elif counted == uid:
+                db.execute("UPDATE ref_log SET ref=0 WHERE friend=?", (friend,))
+                change = -1
+            elif action == "uncount":
+                raise Refused("Этот друг и так не засчитан")
+            if action == "unlink":
+                db.execute("UPDATE users SET ref=NULL WHERE id=?", (friend,))
+        old = one(db, "SELECT balance FROM users WHERE id=?", uid)
+        new = max(0, old + change * REF_REWARD) if pay else old
+        db.execute("UPDATE users SET ref_paid=MAX(0,ref_paid+?), balance=? WHERE id=?", (change, new, uid))
+        core.audit(db, "web", "ref_" + action, user=uid, friend=friend, old=old, new=new)
+        card = ref_card(db, uid)
+    return web.json_response(card)
+
+
 async def admin_user(r):
     uid = int(r.match_info["uid"])
     with session() as db:
@@ -728,6 +820,9 @@ def make_app():
     post("/api/admin/users/{uid%s}/ban" % NUM, admin_ban)
     get("/api/admin/db", admin_db)
     get("/api/admin/db/{table:[a-z_]{1,40}}", admin_db_table)
+    get("/api/admin/refs", admin_refs)
+    get("/api/admin/refs/{uid%s}" % NUM, admin_ref_user)
+    post("/api/admin/refs/{uid%s}" % NUM, admin_ref_edit)
     get("/api/admin/camps", admin_camps)
     post("/api/admin/camps", admin_create_camp)
     post("/api/admin/camps/{cid%s}/stop" % NUM, admin_stop_camp)

@@ -23,3 +23,14 @@
 .db-wrap tr[data-db-user]{cursor:pointer}
 .db-wrap .none{color:var(--onv);opacity:.6}
 .db-foot{display:flex;align-items:center;gap:8px;margin-top:10px}.db-foot span{flex:1;text-align:center;color:var(--onv);font-size:12px}.db-foot .btn{flex:none;min-height:40px}
+#dbTabs{flex-wrap:wrap;overflow:visible}
+.db-ico i{color:var(--onpc)}
+#refBody h3{font:700 20px Unbounded,sans-serif;margin:14px 2px 0;overflow-wrap:anywhere}
+.ref-row{display:flex;align-items:center;gap:10px;width:100%;padding:12px 14px;margin-bottom:6px;border-radius:18px;background:var(--s);text-align:left}
+.ref-row>span{flex:1;min-width:0}.ref-row>span b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ref-row small{color:var(--onv)}
+#refBody u{text-decoration:none;text-align:center;font-size:11px;color:var(--onv)}#refBody u b{display:block;font-size:17px;color:var(--on)}
+.ref-sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}.ref-sum u{padding:12px 6px;border-radius:18px;background:var(--s)}#refBody .ref-sum b{font:700 22px Unbounded,sans-serif}
+.ref-money{display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:10px;border-radius:18px;background:var(--s)}.ref-money input{width:22px;height:22px;flex:none;accent-color:var(--p)}
+.ref-friend{display:flex;flex-wrap:wrap;gap:8px;padding:12px 14px;margin-bottom:6px;border-radius:18px;background:var(--s)}
+.ref-friend>div{flex:1 0 100%;min-width:0;overflow-wrap:anywhere}.ref-friend small{display:block;color:var(--onv)}.ref-friend .yes{color:#4dd394}
+.ref-friend .btn{min-height:42px}
