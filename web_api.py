@@ -338,6 +338,58 @@ async def admin_users(r):
     return web.json_response({"items": [user_json(x) for x in rows]})
 
 
+# ---------- просмотр базы: только чтение ----------
+
+DB_PAGE = 50
+DB_MONEY = {"balance", "amount", "price", "stars"}              # хранятся в сотых долях звезды
+DB_TIME = {"ts", "joined", "joined_at"}
+DB_USER = {"users": ("id", "ref"), "ref_log": ("ref", "friend")}
+DB_ORDER = ("users", "tasks", "outs", "camps", "promos", "used", "ref_log", "event_log", "campaign_joins", "admin_log")
+
+
+def db_tables(db):
+    names = [x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+    return sorted(names, key=lambda n: (DB_ORDER.index(n) if n in DB_ORDER else 99, n))
+
+
+async def admin_db(r):
+    with session() as db:
+        tables = [{"name": n, "rows": one(db, f'SELECT COUNT(*) FROM "{n}"')} for n in db_tables(db)]
+    path = os.path.abspath(core.DB_PATH)
+    return web.json_response({"tables": tables, "size": os.path.getsize(path), "path": path})
+
+
+async def admin_db_table(r):
+    table, q = r.match_info["table"], r.query.get("q", "").strip()[:64]
+    page = integer(r.query.get("page", 0), 0, 1_000_000, "Некорректная страница")
+    with session() as db:
+        # имена таблиц и столбцов берём только из самой базы, текст из запроса в SQL не попадает
+        if table not in db_tables(db):
+            raise web.HTTPNotFound(text="Такой таблицы нет")
+        columns = [x["name"] for x in db.execute(f'PRAGMA table_info("{table}")')]
+        people = [c for c in DB_USER.get(table, ("user", "user_id")) if c in columns]
+        where, args = "", []
+        if q:
+            db.create_function("fold", 1, lambda v: str(v if v is not None else "").lower(), deterministic=True)
+            like = "%" + re.sub(r"([\\%_])", r"\\\1", q.lower()) + "%"
+            tests = [f"""fold("{c}") LIKE ? ESCAPE '\\'""" for c in columns]
+            tests += [f""""{c}" IN (SELECT id FROM users WHERE fold(name) LIKE ? ESCAPE '\\')""" for c in people]
+            where, args = "WHERE " + " OR ".join(tests), [like] * len(tests)
+        sort = r.query.get("sort")
+        order = f'"{sort}"' if sort in columns else "rowid"
+        way = "ASC" if r.query.get("dir") == "asc" else "DESC"
+        total = one(db, f'SELECT COUNT(*) FROM "{table}" {where}', *args)
+        rows = db.execute(f'SELECT * FROM "{table}" {where} ORDER BY {order} {way}, rowid DESC LIMIT ? OFFSET ?',
+                          (*args, DB_PAGE, page * DB_PAGE)).fetchall()
+        ids = {x[c] for x in rows for c in people if x[c]}
+        names = {str(i): one(db, "SELECT name FROM users WHERE id=?", i) for i in ids}
+    return web.json_response({
+        "columns": [{"name": c, "type": "money" if c in DB_MONEY else "time" if c in DB_TIME else
+                     "user" if c in people else "text"} for c in columns],
+        "rows": [[x[c] / 100 if c in DB_MONEY and isinstance(x[c], int) else x[c] for c in columns] for x in rows],
+        "names": names, "total": total, "page": page, "pages": max(1, -(-total // DB_PAGE))})
+
+
 async def admin_user(r):
     uid = int(r.match_info["uid"])
     with session() as db:
@@ -674,6 +726,8 @@ def make_app():
     get("/api/admin/users/{uid%s}" % NUM, admin_user)
     post("/api/admin/users/{uid%s}/balance" % NUM, admin_balance)
     post("/api/admin/users/{uid%s}/ban" % NUM, admin_ban)
+    get("/api/admin/db", admin_db)
+    get("/api/admin/db/{table:[a-z_]{1,40}}", admin_db_table)
     get("/api/admin/camps", admin_camps)
     post("/api/admin/camps", admin_create_camp)
     post("/api/admin/camps/{cid%s}/stop" % NUM, admin_stop_camp)

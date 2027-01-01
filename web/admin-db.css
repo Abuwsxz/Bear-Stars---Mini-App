@@ -1,0 +1,25 @@
+/* Просмотр базы данных в админ-панели */
+.db-box{margin:12px 0;background:var(--sc);border-radius:28px;overflow:hidden}
+.db-head{display:flex;align-items:center;gap:14px;width:100%;padding:16px 18px;text-align:left}
+.db-head .db-ico{display:grid;gap:3px;width:44px;height:44px;flex:none;place-content:center;border-radius:16px;background:var(--pc)}
+.db-ico u{display:block;width:20px;height:5px;border-radius:3px;background:var(--onpc)}
+.db-head span{flex:1;min-width:0}.db-head b{display:block;font-size:16px}.db-head small{color:var(--onv)}
+.db-head em{flex:none;padding:8px 14px;border-radius:18px;background:var(--sec);color:var(--onsec);font-style:normal;font-size:12px}
+.db-body{padding:0 12px 14px}
+.db-body[hidden]{display:none}
+.db-body .chips{margin-bottom:8px}.db-body .chips small{opacity:.65;margin-left:4px}
+.db-find{display:flex;gap:8px;margin-bottom:10px}.db-find input{height:48px;min-width:0}.db-find .btn{flex:none}
+.db-wrap{max-height:62vh;overflow:auto;overscroll-behavior:contain;border:1px solid var(--ol);border-radius:18px;background:var(--s)}
+.db-wrap table{border-collapse:separate;border-spacing:0;font-size:13px;white-space:nowrap;min-width:100%}
+.db-wrap th,.db-wrap td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--ol)}
+.db-wrap th{position:sticky;top:0;z-index:1;background:var(--sch);cursor:pointer;font-weight:700}
+.db-wrap th.on{color:var(--p)}
+.db-wrap td:first-child,.db-wrap th:first-child{position:sticky;left:0;background:var(--sch)}
+.db-wrap th:first-child{z-index:2}
+.db-wrap td{-webkit-user-select:text;user-select:text}
+.db-wrap td *{-webkit-user-select:text;user-select:text}
+.db-wrap td small{display:block;color:var(--onv)}
+.db-wrap td.long{white-space:normal;min-width:220px;max-width:320px;overflow-wrap:anywhere}
+.db-wrap tr[data-db-user]{cursor:pointer}
+.db-wrap .none{color:var(--onv);opacity:.6}
+.db-foot{display:flex;align-items:center;gap:8px;margin-top:10px}.db-foot span{flex:1;text-align:center;color:var(--onv);font-size:12px}.db-foot .btn{flex:none;min-height:40px}
