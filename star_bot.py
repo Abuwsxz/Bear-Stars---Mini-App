@@ -501,6 +501,7 @@ HELP = """Админ-панель. Ещё команды:
 /newpromo КОД сумма количество
 /delpromo КОД
 /send — рассылка: премиум-эмодзи, фото, предпросмотр
+/blocked — кто заблокировал бота
 /backup
 /log — последние действия админа"""
 
@@ -510,6 +511,23 @@ PANEL = kb([button("➕ Добавить задание", "adm:add", "success")]
            [button("🎨 Оформление", "adm:look", "primary"), button("🎄 Новый год", "adm:ny", "danger")])
 KINDS = {"channel": "канал", "chat": "чат", "bot": "бот"}
 sending = set()
+
+
+def lost_text(lost):
+    """Список тех, кому не дошло, с причиной. HTML."""
+    if not lost:
+        return "Недоступных нет."
+    rows = []
+    for uid, error in lost[:40]:
+        e = error.lower()
+        why = ("заблокировал бота" if "blocked" in e else "аккаунт удалён" if "deactivated" in e else
+               "чат не найден" if "chat not found" in e else "другая ошибка, возможно временная")
+        name = html.escape(one("SELECT name FROM users WHERE id=?", uid) or "Без имени")
+        rows.append(f'• <a href="tg://user?id={uid}">{name}</a> <code>{uid}</code>: {why}')
+    more = f"\n…и ещё {len(lost) - 40}" if len(lost) > 40 else ""
+    return f"Недоступны: {len(lost)}\n" + "\n".join(rows) + more
+
+
 post = {}            # черновик рассылки: text (HTML) и photo (file_id)
 
 
@@ -528,7 +546,7 @@ def report():
 
 
 @admin_r.message(Command("admin", "camps", "outs", "stats", "ban", "unban", "newpromo",
-                         "delpromo", "send", "backup", "log"))
+                         "delpromo", "send", "blocked", "backup", "log"))
 async def admin(m: Message, command: CommandObject, bot: Bot):
     cmd, args = command.command, (command.args or "").split()
     if cmd == "admin":
@@ -585,6 +603,17 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
             if not args:
                 return await post_start(m)
             return await post_preview(m, m.html_text.split(maxsplit=1)[1])
+        elif cmd == "blocked":
+            if sending:
+                return await m.answer("Идёт рассылка, попробуй после неё.")
+            await m.answer("Проверяю. Игроки ничего не получат.")
+            lost = []
+            sending.add(1)
+            try:
+                ok, _ = await core.broadcast(db, lambda uid: bot.send_chat_action(uid, "typing"), lost)
+            finally:
+                sending.clear()
+            return await m.answer(f"Бот доступен: {ok}\n" + lost_text(lost))
         elif cmd == "backup":
             core.audit(db, "bot", "backup")
             data = await asyncio.to_thread(core.snapshot)
@@ -871,11 +900,12 @@ async def cast(c, bot, path, text, markup, file_id=None):
             if "<tg-emoji" not in text or "retry" in type(e).__name__.lower():
                 raise
             await deliver(uid, plain(text))
+    lost = []
     try:
-        sent, _ = await core.broadcast(db, one_user)
+        sent, _ = await core.broadcast(db, one_user, lost)
     finally:
         sending.clear()
-    await c.message.answer(f"Оповещено: {sent}")
+    await c.message.answer(f"Оповещено: {sent}\n" + lost_text(lost))
 
 
 @admin_r.callback_query(F.data.startswith("stop:"))

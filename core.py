@@ -396,8 +396,9 @@ async def create_camp(bot, db, link, chat, price, slots, source):
     return cid
 
 
-async def broadcast(db, send):
-    """send(uid) отправляет одно сообщение. Учитывает паузы, которые просит Telegram."""
+async def broadcast(db, send, lost=None):
+    """send(uid) отправляет одно сообщение. Учитывает паузы, которые просит Telegram.
+    lost: список, куда складываются (id, причина) тех, кому не дошло."""
     import asyncio
     from aiogram.exceptions import TelegramRetryAfter
     sent = failed = 0
@@ -409,10 +410,14 @@ async def broadcast(db, send):
                 break
             except TelegramRetryAfter as e:
                 await asyncio.sleep(e.retry_after + 1)
-            except Exception:
+            except Exception as e:
                 failed += 1
+                if lost is not None:
+                    lost.append((uid, str(e)))
                 break
         else:
             failed += 1
+            if lost is not None:
+                lost.append((uid, "retry after"))
         await asyncio.sleep(0.1)
     return sent, failed
