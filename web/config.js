@@ -1,2 +1,2 @@
 // Automatically updated by the Bear Stars Termux launcher.
-window.BEAR_STARS_API = "https://aircraft-pride-lenses-allergy.trycloudflare.com";
+window.BEAR_STARS_API = "https://senate-cheque-euro-location.trycloudflare.com";
