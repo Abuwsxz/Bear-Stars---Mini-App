@@ -4,6 +4,7 @@
 import asyncio, html, logging, os, random, re, time
 from urllib.parse import urlencode
 from aiogram import Bot, Dispatcher, F, Router
+from aiogram.exceptions import TelegramNetworkError, TelegramServerError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, ChatMemberUpdated, FSInputFile,
                            InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb,
@@ -1078,6 +1079,13 @@ async def main():
         r.callback_query.middleware(guard)
         dp.include_router(r)
     dp.chat_member.register(track_join)
+    while True:                     # нет интернета при запуске: ждём связь, а не выключаемся
+        try:
+            await bot.me()
+            break
+        except (TelegramNetworkError, TelegramServerError) as e:
+            logging.warning("Нет связи с Telegram, пробую снова: %s", e)
+            await asyncio.sleep(5)
     await setup(bot)
     task = asyncio.create_task(worker(bot))
     try:
