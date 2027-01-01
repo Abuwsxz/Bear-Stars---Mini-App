@@ -514,7 +514,7 @@ document.addEventListener('click', e => {
 document.addEventListener('click',e=>{const item=e.target.closest('[data-admin-user]');if(item)loadAdminUser(item.dataset.adminUser).catch(err=>toast(err.message));});
 document.addEventListener('pointerdown', e => {
   const b = e.target.closest('button');
-  if (!b || b.disabled) return;
+  if (!b || b.disabled || root.dataset.gfx === 'min') return;   // на минимуме волны нет
   const box = b.getBoundingClientRect(), size = Math.max(box.width, box.height) * 2, wave = document.createElement('span');
   wave.className = 'rp';
   wave.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - box.left - size / 2}px;top:${e.clientY - box.top - size / 2}px`;
