@@ -1,0 +1,40 @@
+/* Новогодняя тема. Всё внутри html.ny: сняли класс, и сайт снова обычный. */
+html.ny .hero{background:linear-gradient(135deg,#1b4c9c,#5a2a7e 55%,#a31f3d);color:#fff}
+html.ny .hero .btn{background:#fff;color:#8c1630}
+html.ny .hero .btn.tonal{background:#ffffff2e;color:#fff}
+html.ny .ref-note{color:#fff}
+html.ny .logo{background:linear-gradient(135deg,#1b4c9c,#a31f3d)}
+html.ny .logo img{width:88%;height:88%}
+#nySnow{position:fixed;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
+[data-theme=light] #nySnow{opacity:.55}
+#nyLights{display:flex;justify-content:space-between;max-width:560px;margin:8px auto 0;padding:0 20px;position:relative}
+#nyLights::before{content:"";position:absolute;left:16px;right:16px;top:2px;border-top:2px solid var(--ol)}
+#nyLights span{width:9px;height:13px;border-radius:4px 4px 6px 6px;background:var(--c);animation:bulb 1.6s infinite alternate;animation-delay:var(--d)}
+@keyframes bulb{from{opacity:.35}to{opacity:1;box-shadow:0 3px 12px var(--c)}}
+.ny-card{display:flex;align-items:center;gap:14px;width:100%;margin-top:8px;padding:14px 18px;text-align:left;border-radius:28px;background:linear-gradient(120deg,#a31f3d,#d9483b);color:#fff}
+.ny-card img{width:58px;height:auto;flex:none}
+.ny-card span{flex:1;min-width:0}.ny-card b{display:block;font-size:17px}.ny-card small{font-size:12px;opacity:.9}
+.ny-top{display:flex;align-items:center;gap:16px}
+.ny-top img{width:104px;height:auto;flex:none}
+.ny-top .sum{font-size:40px}
+.ny-bar{height:10px;border-radius:5px;background:#ffffff33;overflow:hidden;margin-top:10px}
+.ny-bar div{height:100%;border-radius:5px;background:#ffd166;transition:width .6s}
+.ny-gifts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 4px}
+.ny-gifts button{height:96px;border-radius:24px;font-size:46px;line-height:1;background:var(--sch)}
+.ny-gifts button:not(:disabled){animation:sway 2.4s ease-in-out infinite}
+.ny-gifts button:nth-child(2){animation-delay:.3s!important}.ny-gifts button:nth-child(3){animation-delay:.6s!important}
+@keyframes sway{0%,86%,100%{transform:none}90%{transform:rotate(-7deg)}95%{transform:rotate(7deg)}}
+.ny-gifts.open button{animation:none}
+.ny-block{margin-bottom:12px;padding:18px;background:var(--sc);border-radius:28px}
+.ny-block h2{margin:0 0 4px}.ny-block p{color:var(--onv)}
+.ny-prize{text-align:center}.ny-prize .big{font-size:76px;line-height:1.2;animation:pop .6s cubic-bezier(.3,2,.4,1)}
+.ny-prize b{display:block;font:700 30px Unbounded,sans-serif;margin:8px 0}
+@keyframes pop{from{transform:scale(.2) rotate(-25deg)}}
+.ny-odds{width:100%;border-collapse:collapse;margin:8px 0 18px}.ny-odds td{padding:7px 0;border-bottom:1px solid var(--ol)}.ny-odds td:last-child{text-align:right;color:var(--onv)}
+#nyGame{position:fixed;inset:0;z-index:8;background:linear-gradient(#0b1c46,#2a3f86 70%,#8fa9df);color:#fff;touch-action:none}
+#nyGame canvas{position:absolute;inset:0;width:100%;height:100%}
+#nyHud{position:absolute;left:20px;right:20px;top:calc(16px + var(--tg-safe-area-inset-top,env(safe-area-inset-top,0px)) + var(--tg-content-safe-area-inset-top,0px));display:flex;justify-content:space-between;font:700 24px Unbounded,sans-serif;pointer-events:none}
+#nyHint{position:absolute;left:24px;right:24px;top:36%;text-align:center;font:700 54px Unbounded,sans-serif;pointer-events:none}
+#nyHint small{display:block;font:500 16px/1.5 Onest,sans-serif;margin-top:12px}
+#newyear .hero{margin-bottom:12px}
+.ny-odds+.note{margin-bottom:22px}
