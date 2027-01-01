@@ -77,6 +77,10 @@ def init(db):
      first_name TEXT, joined_at INTEGER, UNIQUE(camp, user_id));
     CREATE TABLE IF NOT EXISTS admin_log(id INTEGER PRIMARY KEY, ts INTEGER, source TEXT,
      action TEXT, detail TEXT);
+    CREATE TABLE IF NOT EXISTS event_log(id INTEGER PRIMARY KEY, user INTEGER, kind TEXT,
+     stars INTEGER DEFAULT 0, flakes INTEGER DEFAULT 0, ts INTEGER, day TEXT, done INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS event_user ON event_log(user, day);
+    CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS notices(id INTEGER PRIMARY KEY, user INTEGER, text TEXT);
     CREATE TABLE IF NOT EXISTS ref_log(ref INTEGER, friend INTEGER PRIMARY KEY, ts INTEGER);
     CREATE INDEX IF NOT EXISTS tasks_camp ON tasks(camp);
@@ -87,6 +91,7 @@ def init(db):
                                     ("users", "joined", "INTEGER")):
             if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        db.execute("DELETE FROM look WHERE k='last_daily'")     # служебная отметка переехала в meta
         # @Channel и @channel это один канал: иначе за него можно получить награду дважды
         db.execute("UPDATE camps SET chat=lower(chat) WHERE chat LIKE '@%' AND chat!=lower(chat)")
         db.execute("UPDATE OR IGNORE tasks SET chat=lower(chat) WHERE chat LIKE '@%' AND chat!=lower(chat)")
@@ -119,6 +124,21 @@ def snapshot():
 def one(db, sql, *a):
     row = db.execute(sql, a).fetchone()
     return row[0] if row else None
+
+
+def event_paid(db, uid=None):
+    """Сколько звёзд выдано призами событий: всего или одному игроку."""
+    if uid is None:
+        return one(db, "SELECT COALESCE(SUM(stars),0) FROM event_log")
+    return one(db, "SELECT COALESCE(SUM(stars),0) FROM event_log WHERE user=?", uid)
+
+
+def meta(db, key):
+    return one(db, "SELECT v FROM meta WHERE k=?", key)
+
+
+def set_meta(db, key, value):
+    db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", (key, value))
 
 
 def notice(db, uid, text):

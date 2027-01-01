@@ -36,6 +36,9 @@ esac
 
 git -C "$REPO_DIR" pull --ff-only origin "$BRANCH" || fail "Не удалось обновить локальную копию GitHub"
 
+# Срок новогодней версии вышел, пока телефон был выключен: убираем её до запуска.
+bash "$REPO_DIR/termux/newyear.sh" tick || true
+
 # Back up and sync source files only. The live bot.db is never copied or replaced.
 STAMP_BACKUP="$(date +%Y%m%d_%H%M%S)"
 BACKUP_DIR="$PROJECT_DIR/backups/update_$STAMP_BACKUP"
@@ -46,6 +49,8 @@ if [ -d "$PROJECT_DIR/web" ]; then cp -a "$PROJECT_DIR/web" "$BACKUP_DIR/web"; f
 cp "$REPO_DIR/star_bot.py" "$PROJECT_DIR/star_bot.py"
 cp "$REPO_DIR/web_api.py" "$PROJECT_DIR/web_api.py"
 cp "$REPO_DIR/core.py" "$PROJECT_DIR/core.py"
+cp "$REPO_DIR/newyear.py" "$PROJECT_DIR/newyear.py"
+if [ -f "$REPO_DIR/newyear.conf" ]; then cp "$REPO_DIR/newyear.conf" "$PROJECT_DIR/newyear.conf"; fi
 mkdir -p "$PROJECT_DIR/banners"
 cp -a "$REPO_DIR/banners/." "$PROJECT_DIR/banners/"
 mkdir -p "$PROJECT_DIR/web"
@@ -155,6 +160,7 @@ else
   git push origin "$BRANCH" || fail "Не удалось отправить изменения в GitHub. Туннель остаётся запущенным; проверь git push."
 fi
 
+nohup bash "$REPO_DIR/termux/newyear.sh" wait >> "$PROJECT_DIR/newyear.log" 2>&1 </dev/null &
 printf '\nГотово. API Mini App: %s\n' "$TUNNEL_URL"
 printf 'Изменения отправлены в GitHub; Cloudflare должен запустить публикацию автоматически.\n'
 printf 'Логи: %s, %s, %s\n' "$PROJECT_DIR/star_bot.log" "$PROJECT_DIR/web_api.log" "$LOG_FILE"

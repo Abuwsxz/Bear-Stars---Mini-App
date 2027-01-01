@@ -9,7 +9,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, ChatMem
                            InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb,
                            InputMediaPhoto, MenuButtonWebApp, Message, WebAppInfo)
 
-import core
+import core, newyear
 from core import (ADMIN_ID as ADMIN, MIN_PRICE, MIN_WITHDRAW, OPEN_REF, REF_REWARD,
                   REF_TASKS, TASK_REWARD, Limiter, Refused)
 
@@ -28,6 +28,19 @@ def one(sql, *a):
 
 def saved(key):
     return one("SELECT v FROM look WHERE k=?", key)
+
+
+# ---------- новогодняя тема: включается и выключается вручную в /admin ----------
+
+def festive():
+    return core.meta(db, "ny_mode") == "1"
+
+
+NY_TEXT = "🎄 С Новым годом! Пусть он принесёт побольше звёзд"
+
+
+def ny_text():
+    return core.meta(db, "ny_text") or NY_TEXT
 
 
 # ---------- премиум-эмодзи ----------
@@ -77,7 +90,7 @@ def profit():
     refs = one("SELECT COALESCE(SUM(ref_paid),0) FROM users") * REF_REWARD
     promo_used = one("SELECT COALESCE(SUM(amount),0) FROM used JOIN promos USING(code)")
     promo_left = one("SELECT COALESCE(SUM(amount*uses),0) FROM promos")
-    return income - tasks * TASK_REWARD - refs - promo_used - promo_left
+    return income - tasks * TASK_REWARD - refs - promo_used - promo_left - core.event_paid(db)
 
 
 def register(uid, name, arg=""):
@@ -148,6 +161,8 @@ def main_menu():
     rows = [[b("tasks"), b("me")], [b("ref"), b("top")], [b("out")]]
     if WEB_APP:
         rows.insert(0, [b("app")])
+        if festive() and newyear.active():
+            rows.insert(0, [{"text": "🎄 Новогодний ивент", "web_app": {"url": WEB_APP + "/?p=newyear"}, "style": "danger"}])
     return kb(*rows)
 
 
@@ -196,6 +211,12 @@ BANNERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banners")
 file_ids = {}
 
 
+def banner(key):
+    """Картинка раздела; при новогодней теме берётся из banners/newyear."""
+    path = os.path.join(BANNERS, "newyear", key + ".jpg")
+    return path if festive() and os.path.exists(path) else os.path.join(BANNERS, key + ".jpg")
+
+
 async def send(m, text, markup=None):
     """Обычное сообщение; если премиум-эмодзи не прошли, шлём без них."""
     try:
@@ -208,11 +229,11 @@ async def send(m, text, markup=None):
 
 async def show(m, key, text, markup, edit=False):
     """Экран с баннером. edit=True меняет текущее сообщение, не засоряя чат."""
-    path = os.path.join(BANNERS, key + ".jpg")
+    path = banner(key)
     if not os.path.exists(path):
         return await send(m, text, markup)
     for caption in dict.fromkeys((text, plain(text))):
-        photo = file_ids.get(key) or FSInputFile(path)
+        photo = file_ids.get(path) or FSInputFile(path)
         try:
             if edit and m.photo:
                 sent = await m.edit_media(InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML"),
@@ -225,13 +246,15 @@ async def show(m, key, text, markup, edit=False):
             logging.warning("Экран %s: %s", key, e)
             continue
         if getattr(sent, "photo", None):
-            file_ids[key] = sent.photo[-1].file_id
+            file_ids[path] = sent.photo[-1].file_id
         return
 
 
 def home_text(uid, hello=False):
     balance, n = one("SELECT balance FROM users WHERE id=?", uid), done_count(uid)
     title = f"{pe('party')} <b>Добро пожаловать в Bear Stars!</b>" if hello else f"{pe('bear')} <b>Bear Stars</b>"
+    if festive():
+        title += f"\n\n{ny_text()}\n"
     return (f"{title}\n"
             f"Выполняй простые задания и забирай звёзды Telegram\n\n"
             f"{pe('money')} Баланс: <b>{st(balance)}</b>\n"
@@ -477,15 +500,17 @@ HELP = """Админ-панель. Ещё команды:
 /ban ID, /unban ID
 /newpromo КОД сумма количество
 /delpromo КОД
-/send текст
+/send — рассылка: премиум-эмодзи, фото, предпросмотр
 /backup
 /log — последние действия админа"""
 
-PANEL = kb([button("➕ Добавить задание", "adm:add", "success")], [button("📋 Задания", "adm:camps")],
+PANEL = kb([button("➕ Добавить задание", "adm:add", "success")],
+           [button("📋 Задания", "adm:camps"), button("📣 Рассылка", "adm:post")],
            [button("💸 Заявки", "adm:outs"), button("📊 Статистика", "adm:stats")],
-           [button("🎨 Оформление", "adm:look", "primary")])
+           [button("🎨 Оформление", "adm:look", "primary"), button("🎄 Новый год", "adm:ny", "danger")])
 KINDS = {"channel": "канал", "chat": "чат", "bot": "бот"}
 sending = set()
+post = {}            # черновик рассылки: text (HTML) и photo (file_id)
 
 
 def report():
@@ -498,6 +523,7 @@ def report():
             f"Новых заявок: {one('SELECT COUNT(*) FROM outs WHERE ts>?', day)}\n"
             f"Ждут выплаты: {stars(one('SELECT COALESCE(SUM(amount),0) FROM outs WHERE status=?', 'wait'))}\n"
             f"Долг на балансах: {stars(one('SELECT COALESCE(SUM(balance),0) FROM users'))}\n"
+            f"Призы события: {stars(core.event_paid(db))}\n"
             f"Твоя прибыль: {stars(profit())}")
 
 
@@ -556,18 +582,9 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
                 core.audit(db, "bot", "promo_delete", code=code)
             text = "Промокод удалён." if cur.rowcount else "Такого промокода нет."
         elif cmd == "send":
-            msg = html.escape(command.args or "")
-            if not msg:
-                raise ValueError
-            if sending:
-                return await m.answer("Рассылка уже идёт.")
-            sending.add(1)
-            core.audit(db, "bot", "broadcast")
-            try:
-                sent, failed = await core.broadcast(db, lambda uid: bot.send_message(uid, msg))
-            finally:
-                sending.clear()
-            text = f"Отправлено: {sent}, не доставлено: {failed}"
+            if not args:
+                return await post_start(m)
+            return await post_preview(m, m.html_text.split(maxsplit=1)[1])
         elif cmd == "backup":
             core.audit(db, "bot", "backup")
             data = await asyncio.to_thread(core.snapshot)
@@ -589,6 +606,20 @@ async def panel(c: CallbackQuery, bot: Bot):
     await c.answer()
     wizard.clear()
     editing.clear()
+    if c.data == "adm:post":
+        return await post_start(c.message)
+    if c.data == "adm:post_send":
+        await c.message.edit_reply_markup()
+        if not post:
+            return await c.message.answer("Черновика нет. Начни заново: /send")
+        text, photo = post["text"], post["photo"]
+        post.clear()
+        return await cast(c, bot, None, text, kb([menu_button("app")]), photo)
+    if c.data == "adm:post_cancel":
+        post.clear()
+        return await c.message.edit_text("Рассылка отменена.")
+    if c.data.startswith("adm:ny"):
+        return await newyear_panel(c, bot)
     if c.data == "adm:look":
         names = {**{k: "Кнопка: " + v for k, v in SLOTS.items()}, "sticker": "🐻 Стикер приветствия"}
         return await c.message.answer("Что меняем?", reply_markup=kb(
@@ -609,6 +640,117 @@ async def panel(c: CallbackQuery, bot: Bot):
         await admin(c.message, CommandObject(command=c.data[4:]), bot)
 
 
+# ---------- рассылка с премиум-эмодзи ----------
+
+PACK = re.compile(r"(?:https?://)?(?:t\.me|telegram\.me)/addemoji/(\w+)/?", re.I)
+TAGS = re.compile(r'(<tg-emoji .*?</tg-emoji>|<[^>]+>)', re.S)
+PLAIN_EMOJI = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u231A-\u23FF]")
+
+
+def premium(text, pack):
+    """Меняет обычные эмодзи в HTML-тексте на премиум. pack: {эмодзи: id}. Готовые премиум не трогает."""
+    ids = {k.replace("\ufe0f", ""): v for k, v in pack.items()}
+    if not ids:
+        return text
+    find = re.compile("(" + "|".join(re.escape(k) for k in sorted(ids, key=len, reverse=True)) + ")\ufe0f?")
+    parts = TAGS.split(text)
+    parts[::2] = [find.sub(lambda m: f'<tg-emoji emoji-id="{ids[m[1]]}">{m[0]}</tg-emoji>', p) for p in parts[::2]]
+    return "".join(parts)
+
+
+def ordinary(text):
+    """Обычные эмодзи, которые ещё остались в тексте."""
+    return list(dict.fromkeys(PLAIN_EMOJI.findall("".join(TAGS.split(text)[::2]))))
+
+
+async def post_start(m):
+    post.clear()
+    wizard.clear()
+    editing.clear()
+    editing[ADMIN] = "post"
+    await m.answer("Пришли текст рассылки, можно с фото. Сначала покажу, как он выглядит, без твоего согласия не отправлю.\n"
+                   "Отмена: /admin")
+
+
+async def post_preview(m, text, photo=None):
+    editing[ADMIN] = "post"
+    markup = kb([menu_button("app")])
+    try:
+        sent = await (m.answer_photo(photo, caption=text, reply_markup=markup) if photo
+                      else m.answer(text, reply_markup=markup))
+    except Exception as e:
+        logging.warning("post preview: %s", e)
+        return await m.answer("Telegram не принял это сообщение. Проверь длину: текст до 4096 символов, с фото до 1024.")
+    post.update(text=text, photo=photo)
+    shown = any(e.type == "custom_emoji" for e in sent.entities or sent.caption_entities or [])
+    note = "☝️ Так увидят игроки."
+    if "<tg-emoji" in text and not shown:
+        note += "\n\n⚠️ Telegram показал обычные эмодзи. Премиум работает, пока у владельца бота (кто создал его в @BotFather) есть Premium."
+    left = ordinary(text)
+    if left:
+        note += ("\n\nОбычные эмодзи: " + " ".join(left) + "\nЧтобы заменить на анимированные, пришли ссылку на набор "
+                 "премиум-эмодзи: t.me/addemoji/... Можно несколько наборов по очереди.")
+    await m.answer(note + "\n\nИсправить: пришли новый текст.", parse_mode=None, reply_markup=kb(
+        [button("📣 Отправить всем", "adm:post_send", "success")], [button("Отмена", "adm:post_cancel", "danger")]))
+
+
+async def post_step(m, bot):
+    """Сообщение админа во время подготовки рассылки: ссылка на набор эмодзи или новый текст."""
+    link = PACK.fullmatch((m.text or "").strip())
+    if not link:
+        if not (m.text or m.caption):
+            return await m.answer("Нужен текст или фото с подписью. Отмена: /admin")
+        return await post_preview(m, m.html_text, m.photo[-1].file_id if m.photo else None)
+    if not post:
+        return await m.answer("Сначала пришли текст рассылки, потом ссылку на набор.")
+    try:
+        found = (await bot.get_sticker_set(link[1])).stickers
+    except Exception:
+        return await m.answer("Не нашёл такой набор. Проверь ссылку.")
+    pack = {}
+    for s in found:
+        if s.custom_emoji_id and s.emoji and (s.is_animated or s.is_video):
+            pack.setdefault(s.emoji, s.custom_emoji_id)
+    if not pack:
+        return await m.answer("В этом наборе нет анимированных эмодзи. Пришли другой.")
+    text = premium(post["text"], pack)
+    if text == post["text"]:
+        return await m.answer("В этом наборе нет подходящих эмодзи. Есть такие: " + " ".join(list(pack)[:60])
+                              + "\nПришли другой набор или вставь эти эмодзи в текст.", parse_mode=None)
+    await post_preview(m, text, post["photo"])
+
+
+async def newyear_panel(c, bot):
+    action = c.data[6:]
+    if action == "_toggle":
+        core.set_meta(db, "ny_mode", "0" if festive() else "1")
+    elif action == "_text":
+        editing[ADMIN] = "ny_text"
+        return await c.message.answer("Пришли новогодний текст для главного экрана, до 300 символов. "
+                                      "Можно жирный, курсив и премиум-эмодзи.\nОтмена: /admin")
+    elif action == "_default":
+        core.set_meta(db, "ny_text", "")
+    elif action == "_cast":
+        return await c.message.answer("Отправить всем игрокам новогодний баннер с твоим текстом?", reply_markup=kb(
+            [button("📣 Да, отправить всем", "adm:ny_send", "success")]))
+    elif action == "_send":
+        await c.message.edit_reply_markup()
+        markup = kb([{"text": "🎁 Забрать подарок", "web_app": {"url": WEB_APP + "/?p=newyear"}, "style": "danger"}]
+                    if newyear.active() else [button("🎯 К заданиям", "tasks", "success")])
+        text = ny_text() + (f"\n\n{pe('gift')} В Mini App открыт <b>новогодний ивент</b>: подарок каждый день, "
+                            "мини-игра и сундук с призами" if newyear.active() else "")
+        return await cast(c, bot, os.path.join(BANNERS, "newyear", "newyear.jpg"), text, markup)
+    until = time.strftime("%d.%m.%Y %H:%M", time.localtime(newyear.end())) if newyear.active() else None
+    await c.message.answer(
+        f"🎄 Новый год\n\nТема бота: {'включена' if festive() else 'выключена'}\n"
+        f"Ивент в Mini App: {'до ' + until if until else 'не запущен'}\n"
+        f"Выдано призов: {stars(core.event_paid(db))} из {stars(newyear.BUDGET)}\n\nТекст на главном экране:\n{plain(ny_text())}",
+        reply_markup=kb([button("🌙 Выключить тему" if festive() else "🎄 Включить тему", "adm:ny_toggle",
+                                "danger" if festive() else "success")],
+                        [button("✏️ Изменить текст", "adm:ny_text"), button("↩️ Обычный текст", "adm:ny_default")],
+                        [button("📣 Объявить всем", "adm:ny_cast", "primary")]))
+
+
 @admin_r.callback_query(F.data.startswith("look:"))
 async def choose_look(c: CallbackQuery):
     key = c.data[5:]
@@ -625,8 +767,17 @@ async def choose_look(c: CallbackQuery):
 
 
 @admin_r.message(lambda m: ADMIN in editing and not (m.text or "").startswith("/"))
-async def set_look(m: Message):
+async def set_look(m: Message, bot: Bot):
     key = editing[ADMIN]
+    if key == "post":
+        return await post_step(m, bot)
+    if key == "ny_text":
+        if not m.text or len(m.text) > 300:
+            return await m.answer("Нужен текст до 300 символов. Отмена: /admin")
+        core.set_meta(db, "ny_text", m.html_text)
+        editing.clear()
+        await send(m, m.html_text)
+        return await m.answer("Сохранено. Так текст увидят игроки, когда тема включена.", reply_markup=PANEL)
     if key == "sticker":
         value = m.sticker.file_id if m.sticker else None
     else:
@@ -691,18 +842,23 @@ async def steps(m: Message, bot: Bot):
 @admin_r.callback_query(F.data == "notify")
 async def notify(c: CallbackQuery, bot: Bot):
     await c.message.edit_reply_markup()
-    if sending:
-        return await c.answer("Рассылка уже идёт", show_alert=True)
     await c.answer("Отправляю")
-    sending.add(1)
-    path = os.path.join(BANNERS, "tasks.jpg")
     markup = kb([button("🎯 Смотреть задания", "tasks", "success")])
     text = (f"{pe('fire')} <b>Новые задания уже здесь!</b>\n\n"
             f"Забирай <b>+{st(TASK_REWARD)}</b> за каждое — награда приходит сразу {pe('rocket')}")
-    photo = {}
+    await cast(c, bot, banner("tasks"), text, markup)
+
+
+async def cast(c, bot, path, text, markup, file_id=None):
+    """Рассылка текста или картинки с подписью всем незаблокированным игрокам."""
+    if sending:
+        return await c.message.answer("Рассылка уже идёт.")
+    sending.add(1)
+    core.audit(db, "bot", "broadcast")
+    photo = {"id": file_id}
 
     async def deliver(uid, caption):
-        if os.path.exists(path):
+        if file_id or path and os.path.exists(path):
             msg = await bot.send_photo(uid, photo.get("id") or FSInputFile(path), caption=caption, reply_markup=markup)
             photo["id"] = msg.photo[-1].file_id
         else:
@@ -837,19 +993,30 @@ async def send_notices(bot):
 async def daily(bot):
     """Раз в сутки в REPORT_HOUR: отчёт и свежая копия базы админу."""
     today = time.strftime("%Y-%m-%d")
-    if time.localtime().tm_hour < REPORT_HOUR or saved("last_daily") == today:
+    if time.localtime().tm_hour < REPORT_HOUR or core.meta(db, "last_daily") == today:
         return
-    db.execute("INSERT OR REPLACE INTO look VALUES('last_daily',?)", (today,))
+    core.set_meta(db, "last_daily", today)
     await bot.send_message(ADMIN, report(), parse_mode=None)
     data = await asyncio.to_thread(core.snapshot)
     await bot.send_document(ADMIN, BufferedInputFile(data, f"bear-stars-{today}.sqlite3"),
                             caption="Ежедневная копия базы")
 
 
+async def newyear_end(bot):
+    """Когда ивент закончился, один раз напоминает админу вернуть обычную тему."""
+    if newyear.active():
+        if core.meta(db, "ny_seen") != "1":
+            core.set_meta(db, "ny_seen", "1")
+    elif core.meta(db, "ny_seen") == "1":
+        core.set_meta(db, "ny_seen", "0")
+        await bot.send_message(ADMIN, f"🎄 Новогодний ивент закончился.\nВыдано призов: {stars(core.event_paid(db))}\n"
+                               + ("Тема бота ещё новогодняя: /admin → 🎄 Новый год → Выключить." if festive() else ""))
+
+
 async def worker(bot):
     tick = 0
     while True:
-        for job in (send_notices, daily) + ((check_holds,) if tick % 60 == 0 else ()):
+        for job in (send_notices, daily, newyear_end) + ((check_holds,) if tick % 60 == 0 else ()):
             try:
                 await job(bot)
             except Exception:

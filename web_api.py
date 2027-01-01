@@ -5,7 +5,7 @@ from urllib.parse import parse_qsl
 
 from aiohttp import web
 
-import core
+import core, newyear
 from core import ADMIN_ID, OPEN_REF, REF_REWARD, REF_TASKS, TASK_REWARD, Limiter, Refused, one, session, tx
 
 BASE = Path.home() / "bearstars" / "web"
@@ -23,6 +23,7 @@ LIMITS = {                    # действия, которые дороже и
     "/api/promo/redeem": Limiter(5),
     "/api/withdrawals": Limiter(5),
     "check": Limiter(15),
+    "newyear": Limiter(20),
 }
 NUM = r":\d{1,18}"            # id в адресе: только число, влезающее в SQLite
 
@@ -102,7 +103,8 @@ async def security(request, handler):
             raise web.HTTPUnauthorized(text="Для админ-панели нужен свежий вход. Закрой и открой приложение заново")
         return await handler(request)
     if request.method == "POST":
-        limit = LIMITS.get("check" if path.endswith("/check") else path)
+        limit = LIMITS.get("check" if path.endswith("/check") else
+                           "newyear" if path.startswith("/api/newyear/") else path)
         if limit and not limit.allow(uid):
             raise web.HTTPTooManyRequests(text="Слишком много попыток. Подожди минуту")
     with session() as db:
@@ -166,7 +168,7 @@ async def me(r):
         result = {
             "user": {"id": uid, "first_name": tg.get("first_name") or u["name"] or "Пользователь",
                      "username": tg.get("username")},
-            "balance": u["balance"] / 100, "total_earned": completed * TASK_REWARD / 100,
+            "balance": u["balance"] / 100, "total_earned": (completed * TASK_REWARD + core.event_paid(db, uid)) / 100,
             "total_withdrawn": one(db, "SELECT COALESCE(SUM(amount),0) FROM outs WHERE user=? AND status='paid'", uid) / 100,
             "tasks_completed": completed,
             "referrals_count": one(db, "SELECT COUNT(*) FROM users WHERE ref=?", uid),
@@ -266,11 +268,15 @@ async def transactions(r):
     titles = {"done": "Награда за задание", "cancel": "Задание отменено: нет подписки", "revoked": "Награда отозвана"}
     with session() as db:
         rows = db.execute("SELECT ts,status FROM tasks WHERE user=? ORDER BY ts DESC LIMIT 100", (r["uid"],)).fetchall()
-    return web.json_response({"items": [{
+        prizes = db.execute("SELECT ts,stars,kind FROM event_log WHERE user=? AND stars>0 ORDER BY ts DESC LIMIT 100",
+                            (r["uid"],)).fetchall()
+    items = [{"title": "Новогодний сундук" if x["kind"] == "chest" else "Новогодний подарок", "type": "income",
+              "amount": x["stars"] / 100, "created_at": x["ts"]} for x in prizes] + [{
         "title": titles.get(x["status"], "Задание на проверке"),
         "type": "income" if x["status"] == "done" else "pending",
         "amount": TASK_REWARD / 100 if x["status"] == "done" else None,
-        "created_at": x["ts"]} for x in rows]})
+        "created_at": x["ts"]} for x in rows]
+    return web.json_response({"items": sorted(items, key=lambda x: x["created_at"] or 0, reverse=True)[:100]})
 
 
 async def withdrawals(r):
@@ -662,6 +668,7 @@ def make_app():
     get("/api/referrals", referrals)
     post("/api/promo/redeem", promo)
     get("/api/support", support_contacts)
+    newyear.routes(app.router)
     get("/api/admin/stats", admin_stats)
     get("/api/admin/users", admin_users)
     get("/api/admin/users/{uid%s}" % NUM, admin_user)
