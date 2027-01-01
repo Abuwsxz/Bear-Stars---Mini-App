@@ -4,7 +4,7 @@
 чтобы у бота и Mini App были одинаковые проверки. Файл должен лежать
 рядом со star_bot.py и web_api.py.
 """
-import json, logging, math, os, re, sqlite3, tempfile, time
+import asyncio, json, logging, math, os, re, sqlite3, tempfile, time
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +21,6 @@ ADMIN_ID = int(os.getenv("ADMIN_ID") or 0)
 DB_PATH = Path(os.getenv("DB") or Path.home() / "bearstars" / "bot.db").expanduser()
 HOLD_DAYS = float(os.getenv("HOLD_DAYS") or 0)   # 0 = платить сразу после проверки подписки
 WITHDRAW_AGE = int(float(os.getenv("WITHDRAW_AGE_HOURS") or 24) * 3600)  # вывод не раньше, чем через сутки после регистрации
-REF_DAILY_CAP = int(os.getenv("REF_DAILY_CAP") or 20)   # сколько друзей в сутки можно засчитать одному человеку
 HOLD = int(HOLD_DAYS * 86400)
 
 
@@ -34,6 +33,8 @@ class Refused(Exception):
 def connect():
     db = sqlite3.connect(DB_PATH, isolation_level=None, timeout=10)
     db.row_factory = sqlite3.Row
+    # LIKE в SQLite различает регистр русских букв, поэтому ищем через fold()
+    db.create_function("fold", 1, lambda v: str(v if v is not None else "").lower(), deterministic=True)
     return db
 
 
@@ -73,6 +74,7 @@ def init(db):
     CREATE TABLE IF NOT EXISTS promos(code TEXT PRIMARY KEY, amount INTEGER, uses INTEGER);
     CREATE TABLE IF NOT EXISTS look(k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS used(code TEXT, user INTEGER, UNIQUE(code, user));
+    CREATE TABLE IF NOT EXISTS starts(user INTEGER, camp INTEGER, ts INTEGER, UNIQUE(user, camp));
     CREATE TABLE IF NOT EXISTS campaign_joins(camp INTEGER, user_id INTEGER, username TEXT,
      first_name TEXT, joined_at INTEGER, UNIQUE(camp, user_id));
     CREATE TABLE IF NOT EXISTS admin_log(id INTEGER PRIMARY KEY, ts INTEGER, source TEXT,
@@ -88,9 +90,12 @@ def init(db):
     """)
     with tx(db):
         for table, column, kind in (("camps", "track_link", "TEXT"), ("outs", "ts", "INTEGER"),
-                                    ("users", "joined", "INTEGER")):
+                                    ("users", "joined", "INTEGER"), ("used", "ts", "INTEGER"),
+                                    ("used", "amount", "INTEGER")):
             if column not in {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                if (table, column) == ("used", "amount"):       # старые активации: сумма известна, пока промокод не удалён
+                    db.execute("UPDATE used SET amount=(SELECT amount FROM promos p WHERE p.code=used.code)")
         db.execute("DELETE FROM look WHERE k='last_daily'")     # служебная отметка переехала в meta
         # @Channel и @channel это один канал: иначе за него можно получить награду дважды
         db.execute("UPDATE camps SET chat=lower(chat) WHERE chat LIKE '@%' AND chat!=lower(chat)")
@@ -144,6 +149,17 @@ def set_meta(db, key, value):
 def notice(db, uid, text):
     """Сообщение пользователю. Его отправит бот, даже если событие случилось в веб-API."""
     db.execute("INSERT INTO notices(user,text) VALUES(?,?)", (uid, text))
+
+
+def ref_need(db):
+    """Сколько заданий открывают реф-ссылку. 0: админ выключил ограничение."""
+    return 0 if meta(db, "ref_free") == "1" else OPEN_REF
+
+
+def set_ref_limit(db, on, source):
+    with tx(db):
+        set_meta(db, "ref_free", "0" if on else "1")
+        audit(db, source, "ref_limit_on" if on else "ref_limit_off")
 
 
 def audit(db, source, action, **detail):
@@ -204,9 +220,28 @@ def take_task(db, uid, cid, status):
         db.execute("INSERT INTO tasks(user,camp,chat,status,ts) VALUES(?,?,?,?,?) ON CONFLICT(user,chat) "
                    "DO UPDATE SET camp=excluded.camp, status=excluded.status, ts=excluded.ts",
                    (uid, cid, chat, status, int(time.time())))
-    if status == "hold" and HOLD <= 0:
+    if status == "hold" and (HOLD <= 0 or chat.startswith("bot:")):
         confirm(db, uid, chat)
     return chat
+
+
+def mark_start(db, uid, cid):
+    """Запоминает, когда игрок впервые открыл задание с ботом."""
+    db.execute("INSERT OR IGNORE INTO starts(user,camp,ts) VALUES(?,?,?)", (uid, cid, int(time.time())))
+
+
+def take_forward(db, uid, username, sent):
+    """Игрок переслал сообщение бота username, отправленное в момент sent. Засчитывает задание."""
+    chat = "bot:" + (username or "").lower()
+    camps = [r["id"] for r in db.execute("SELECT id FROM camps WHERE chat=? AND active=1 ORDER BY id", (chat,))]
+    if not camps:
+        raise Refused("Для этого бота сейчас нет задания")
+    started = one(db, "SELECT MIN(s.ts) FROM starts s JOIN camps c ON c.id=s.camp WHERE s.user=? AND c.chat=? AND c.active=1", uid, chat)
+    if not started:
+        raise Refused("Сначала открой это задание в разделе «Задания»")
+    if sent < started - 60:                  # минута запаса: часы телефона и Telegram могут расходиться
+        raise Refused("Это старое сообщение. Напиши тому боту /start и перешли его новый ответ")
+    return take_task(db, uid, next((c for c in camps if free_slots(db, c) > 0), camps[0]), "hold")
 
 
 def confirm(db, uid, chat, old="hold"):
@@ -226,9 +261,6 @@ def pay_referral(db, uid):
     if not ref or done_count(db, uid) < REF_TASKS:
         return
     if one(db, "SELECT banned FROM users WHERE id=?", ref) != 0:
-        return
-    today = one(db, "SELECT COUNT(*) FROM ref_log WHERE ref=? AND ts>?", ref, int(time.time()) - 86400)
-    if today >= REF_DAILY_CAP:          # ферма аккаунтов упрётся в потолок
         return
     if not db.execute("INSERT OR IGNORE INTO ref_log(ref,friend,ts) VALUES(?,?,?)",
                       (ref, uid, int(time.time()))).rowcount:
@@ -286,9 +318,14 @@ async def request_out(bot, db, uid, amount):
     Возвращает (сумма, каналы, подписку на которые проверить не удалось)."""
     _out_value(db, uid, amount)             # дешёвый отказ до запросов к Telegram
     missing, broken = [], []
-    for (chat,) in db.execute("SELECT DISTINCT chat FROM tasks WHERE user=? AND status='done' "
-                              "AND chat NOT LIKE 'bot:%'", (uid,)).fetchall():
-        state = await subscription(bot, chat, uid)
+    chats = [r["chat"] for r in db.execute("SELECT DISTINCT chat FROM tasks WHERE user=? AND status='done' "
+                                           "AND chat NOT LIKE 'bot:%'", (uid,))]
+    gate = asyncio.Semaphore(8)             # по несколько каналов сразу, но не упираясь в лимиты Telegram
+
+    async def ask(chat):
+        async with gate:
+            return await subscription(bot, chat, uid)
+    for chat, state in zip(chats, await asyncio.gather(*map(ask, chats))):
         if state == "unknown":
             raise Refused("Не удалось проверить подписки. Попробуй позже")
         if state == "broken":
@@ -327,7 +364,8 @@ def redeem(db, uid, code):
         amount = one(db, "SELECT amount FROM promos WHERE code=? AND uses>0", code)
         if not amount:
             raise Refused("Промокод недействителен")
-        if not db.execute("INSERT OR IGNORE INTO used(code,user) VALUES(?,?)", (code, uid)).rowcount:
+        if not db.execute("INSERT OR IGNORE INTO used(code,user,amount,ts) VALUES(?,?,?,?)",
+                          (code, uid, amount, int(time.time()))).rowcount:
             raise Refused("Ты уже использовал этот промокод")
         db.execute("UPDATE promos SET uses=uses-1 WHERE code=?", (code,))
         db.execute("UPDATE users SET balance=balance+? WHERE id=?", (amount, uid))
@@ -399,7 +437,6 @@ async def create_camp(bot, db, link, chat, price, slots, source):
 async def broadcast(db, send, lost=None):
     """send(uid) отправляет одно сообщение. Учитывает паузы, которые просит Telegram.
     lost: список, куда складываются (id, причина) тех, кому не дошло."""
-    import asyncio
     from aiogram.exceptions import TelegramRetryAfter
     sent = failed = 0
     for (uid,) in db.execute("SELECT id FROM users WHERE banned=0").fetchall():

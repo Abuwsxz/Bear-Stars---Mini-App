@@ -11,7 +11,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, ChatMem
                            InputMediaPhoto, MenuButtonWebApp, Message, WebAppInfo)
 
 import core, newyear
-from core import (ADMIN_ID as ADMIN, MIN_PRICE, MIN_WITHDRAW, OPEN_REF, REF_REWARD,
+from core import (ADMIN_ID as ADMIN, MIN_PRICE, MIN_WITHDRAW, REF_REWARD,
                   REF_TASKS, TASK_REWARD, Limiter, Refused)
 
 assert MIN_PRICE * REF_TASKS > TASK_REWARD * REF_TASKS + REF_REWARD, "настройки ведут в минус"
@@ -89,14 +89,14 @@ def profit():
         "SELECT COALESCE(SUM(price),0), COUNT(*) FROM tasks JOIN camps ON camps.id=camp "
         "WHERE status IN('done','revoked')").fetchone()
     refs = one("SELECT COALESCE(SUM(ref_paid),0) FROM users") * REF_REWARD
-    promo_used = one("SELECT COALESCE(SUM(amount),0) FROM used JOIN promos USING(code)")
+    promo_used = one("SELECT COALESCE(SUM(amount),0) FROM used")
     promo_left = one("SELECT COALESCE(SUM(amount*uses),0) FROM promos")
     return income - tasks * TASK_REWARD - refs - promo_used - promo_left - core.event_paid(db)
 
 
 def register(uid, name, arg=""):
     ref = int(arg) if arg.isascii() and arg.isdigit() and len(arg) < 16 else None
-    if ref == uid or not ref or done_count(ref) < OPEN_REF:
+    if ref == uid or not ref or not one("SELECT 1 FROM users WHERE id=?", ref) or done_count(ref) < core.ref_need(db):
         ref = None
     db.execute("INSERT OR IGNORE INTO users(id,name,ref,joined) VALUES(?,?,?,?)",
                (uid, name[:64], ref, int(time.time())))
@@ -115,7 +115,7 @@ async def check_holds(bot):
     rows = db.execute("SELECT user,chat FROM tasks WHERE status='hold' AND ts<=?",
                       (int(time.time()) - core.HOLD,)).fetchall()
     for uid, chat in rows:
-        state = await core.subscription(bot, chat, uid)
+        state = "yes" if chat.startswith("bot:") else await core.subscription(bot, chat, uid)
         if state == "yes":
             core.confirm(db, uid, chat)
         elif state == "no":
@@ -183,7 +183,7 @@ async def sticker(m):
             logging.warning("Стикер не отправился")
 
 
-captcha, wizard, shots, editing = {}, {}, {}, {}
+captcha, wizard, editing = {}, {}, {}
 fast = Limiter(1, 0.7)          # не чаще раза в 0.7 с
 hourly = Limiter(600, 3600)     # и не больше 600 действий в час
 user_r, admin_r = Router(), Router()
@@ -264,6 +264,26 @@ def home_text(uid, hello=False):
             f"{pe('gift')} Вывод подарками от <b>{st(MIN_WITHDRAW)}</b></blockquote>")
 
 
+FORWARD = "запусти бота из задания и перешли сюда любое его сообщение. Награда придёт сразу."
+
+
+@user_r.message(F.forward_origin)
+async def got_forward(m: Message):
+    """Задание «Бот»: пересланное сообщение доказывает, что игрок запустил бота."""
+    uid, origin = m.from_user.id, m.forward_origin
+    if not one("SELECT 1 FROM users WHERE id=?", uid):
+        return await m.answer("Сначала /start")
+    sender = getattr(origin, "sender_user", None)
+    if not sender or not sender.is_bot:
+        return await m.answer("Это сообщение не от бота. Чтобы выполнить задание, " + FORWARD)
+    try:
+        core.take_forward(db, uid, sender.username, origin.date.timestamp())
+    except Refused as e:
+        return await m.answer(f"{e}.")
+    await send(m, f"{pe('party')} Задание засчитано! <b>+{st(TASK_REWARD)}</b> на балансе",
+               kb([button("🎯 Ещё задания", "tasks", "success"), button("⬅️ В меню", "home")]))
+
+
 @user_r.message(CommandStart())
 async def start(m: Message, command: CommandObject):
     uid = m.from_user.id
@@ -312,9 +332,11 @@ async def task_screen(m, uid, after=0):
     cid, link, chat = next((r for r in rows if r[0] > after), rows[0])
     left = len(rows)
     if chat.startswith("bot:"):
-        what = f"{pe('rocket')} Запусти <a href=\"{html.escape(link)}\">бота</a> и пришли скриншот сюда"
-        action = button("📸 Отправить скрин", f"shot:{cid}", "success")
-        warn = "Скриншот проверяет администратор, награда придёт после одобрения."
+        core.mark_start(db, uid, cid)
+        what = (f"{pe('rocket')} 1. Запусти <a href=\"{html.escape(link)}\">бота</a>\n"
+                f"2. Перешли сюда любое его сообщение")
+        action = button("📨 Как переслать", f"shot:{cid}", "success")
+        warn = "Награда приходит сразу. Подойдёт только новое сообщение от этого бота."
     else:
         what = f"{pe('target')} Подпишись на <a href=\"{html.escape(link)}\">канал</a> и нажми «Проверить»"
         action = button("✅ Проверить", f"chk:{cid}", "success")
@@ -364,9 +386,10 @@ async def menu(c: CallbackQuery, bot: Bot):
                 f"{pe('gift')} Выведено: <b>{st(out)}</b>")
         markup = kb([button("🎯 К заданиям", "tasks", "success"), button("⬅️ В меню", "home")])
     elif key == "ref":
-        if n < OPEN_REF:
+        need = core.ref_need(db)
+        if n < need:
             text = (f"{pe('lock')} <b>Реферальная ссылка закрыта</b>\n\n"
-                    f"Выполни {OPEN_REF} заданий, чтобы её открыть:\n{bar(n, OPEN_REF)}")
+                    f"Выполни {need} заданий, чтобы её открыть:\n{bar(n, need)}")
             markup = kb([button("🎯 К заданиям", "tasks", "success"), button("⬅️ В меню", "home")])
         else:
             me = await bot.me()
@@ -461,26 +484,12 @@ async def check(c: CallbackQuery, bot: Bot):
 
 @user_r.callback_query(F.data.startswith("shot:"))
 async def ask_shot(c: CallbackQuery):
-    shots[c.from_user.id] = number(c.data, "shot:")
-    await c.answer()
-    await send(c.message, "📸 Пришли скриншот одним фото — администратор проверит его и начислит награду.")
+    await c.answer("1. Запусти бота.\n2. Зажми любое его сообщение и выбери «Переслать».\n3. Выбери чат с Bear Stars.", show_alert=True)
 
 
 @user_r.message(F.photo)
-async def got_shot(m: Message, bot: Bot):
-    uid = m.from_user.id
-    cid = shots.pop(uid, None)
-    chat = one("SELECT chat FROM camps WHERE id=? AND active=1", cid)
-    if not chat or not chat.startswith("bot:"):
-        return await m.answer("Задание недоступно. Открой его заново в разделе «Задания».")
-    try:
-        core.take_task(db, uid, cid, "wait")
-    except Refused as e:
-        return await m.answer(f"{e}.")
-    await bot.send_photo(ADMIN, m.photo[-1].file_id, caption=f"Задание {cid}, игрок {uid}",
-                         reply_markup=kb([button("✅ Принять", f"ok:{uid}:{cid}", "success"),
-                                          button("❌ Отклонить", f"bad:{uid}:{cid}", "danger")]))
-    await send(m, f"{pe('clock')} Скриншот отправлен на проверку. Бот напишет, когда его проверят.", BACK)
+async def got_shot(m: Message):
+    await m.answer("Скриншоты больше не нужны: " + FORWARD)
 
 
 @user_r.message(Command("promo"))
@@ -509,7 +518,8 @@ HELP = """Админ-панель. Ещё команды:
 PANEL = kb([button("➕ Добавить задание", "adm:add", "success")],
            [button("📋 Задания", "adm:camps"), button("📣 Рассылка", "adm:post")],
            [button("💸 Заявки", "adm:outs"), button("📊 Статистика", "adm:stats")],
-           [button("🎨 Оформление", "adm:look", "primary"), button("🎄 Новый год", "adm:ny", "danger")])
+           [button("🎨 Оформление", "adm:look", "primary"), button("🎄 Новый год", "adm:ny", "danger")],
+           [button("🤝 Реф-ссылка", "adm:ref")])
 KINDS = {"channel": "канал", "chat": "чат", "bot": "бот"}
 sending = set()
 
@@ -650,6 +660,20 @@ async def panel(c: CallbackQuery, bot: Bot):
         return await c.message.edit_text("Рассылка отменена.")
     if c.data.startswith("adm:ny"):
         return await newyear_panel(c, bot)
+    if c.data in ("adm:ref", "adm:ref_on", "adm:ref_off"):
+        if c.data != "adm:ref":
+            core.set_ref_limit(db, c.data == "adm:ref_on", "bot")
+        on = core.ref_need(db) > 0
+        text = ("🤝 Реферальная ссылка\n\n" + (f"Ограничение включено: ссылка открывается после {core.OPEN_REF} заданий." if on else
+                "Ограничение выключено: ссылка открыта всем сразу.") + f"\nНаграда, как и раньше, когда друг выполнит {REF_TASKS} задания.")
+        markup = kb([button("🔓 Выключить ограничение", "adm:ref_off", "danger") if on else
+                     button("🔒 Включить ограничение", "adm:ref_on", "success")])
+        try:
+            return await (c.message.answer if c.data == "adm:ref" else c.message.edit_text)(text, reply_markup=markup)
+        except Exception as e:
+            if "not modified" not in str(e):       # повторное нажатие той же кнопки
+                raise
+            return
     if c.data == "adm:look":
         names = {**{k: "Кнопка: " + v for k, v in SLOTS.items()}, "sticker": "🐻 Стикер приветствия"}
         return await c.message.answer("Что меняем?", reply_markup=kb(
@@ -835,7 +859,9 @@ async def new_task(c: CallbackQuery):
     wizard[ADMIN] = {"kind": kind}
     await c.answer()
     await c.message.answer(f"Пришли ссылку на {KINDS[kind]} (https://t.me/...).\n"
-                           "Для приватного канала или чата: ссылка и ID через пробел.")
+                           + ("Сначала проверь сам: запусти этого бота и попробуй переслать его сообщение. "
+                              "Если пересылка запрещена, задание выполнить не получится." if kind == "bot" else
+                              "Для приватного канала или чата: ссылка и ID через пробел."))
 
 
 @admin_r.message(F.text, ~F.text.startswith("/"), lambda m: ADMIN in wizard)

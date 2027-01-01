@@ -6,7 +6,7 @@ from urllib.parse import parse_qsl
 from aiohttp import web
 
 import core, newyear
-from core import ADMIN_ID, OPEN_REF, REF_REWARD, REF_TASKS, TASK_REWARD, Limiter, Refused, one, session, tx
+from core import ADMIN_ID, REF_REWARD, REF_TASKS, TASK_REWARD, Limiter, Refused, one, session, tx
 
 BASE = Path.home() / "bearstars" / "web"
 TOKEN = os.getenv("BOT_TOKEN", "")
@@ -165,10 +165,12 @@ async def me(r):
     with session() as db:
         u = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
         completed = core.done_count(db, uid)
+        promos = one(db, "SELECT COALESCE(SUM(amount),0) FROM used WHERE user=?", uid)
+        earned = completed * TASK_REWARD + core.event_paid(db, uid) + qualified(db, uid) * REF_REWARD + promos
         result = {
             "user": {"id": uid, "first_name": tg.get("first_name") or u["name"] or "Пользователь",
                      "username": tg.get("username")},
-            "balance": u["balance"] / 100, "total_earned": (completed * TASK_REWARD + core.event_paid(db, uid)) / 100,
+            "balance": u["balance"] / 100, "total_earned": earned / 100,
             "total_withdrawn": one(db, "SELECT COALESCE(SUM(amount),0) FROM outs WHERE user=? AND status='paid'", uid) / 100,
             "tasks_completed": completed,
             "referrals_count": one(db, "SELECT COUNT(*) FROM users WHERE ref=?", uid),
@@ -184,10 +186,10 @@ async def me(r):
 def task_json(cid, chat, status=""):
     bot = chat.startswith("bot:")
     return {"id": cid, "title": "Задание в боте" if bot else "Задание на подписку",
-            "description": "Запусти бота и пришли скриншот в чат с Bear Stars. Награда после одобрения."
+            "description": "Запусти бота и перешли любое его сообщение в чат с Bear Stars — награда придёт сразу."
             if bot else "Подпишись на канал и нажми «Проверить» — награда придёт сразу.",
             "category": "bot" if bot else "channel", "reward": TASK_REWARD / 100,
-            "button_text": "Открыть задание", "status": "hold" if status == "wait" else status}
+            "button_text": "Открыть бота" if bot else "Открыть задание", "status": "hold" if status == "wait" else status}
 
 
 async def tasks(r):
@@ -213,8 +215,9 @@ async def start_task(r):
             return web.json_response({"message": "Задание уже начато"})
         if core.free_slots(db, cid) <= 0:
             raise Refused("Места закончились")
-    if c["chat"].startswith("bot:"):
-        return web.json_response({"message": "Это задание проверяется администратором. Выполни его через бота."})
+        if c["chat"].startswith("bot:"):
+            core.mark_start(db, uid, cid)
+            return web.json_response({"url": c["link"], "message": "Перешли сообщение бота в чат с Bear Stars."})
     return web.json_response({"url": c["track_link"] or c["link"],
                               "message": "После подписки нажми «Проверить»."})
 
@@ -226,7 +229,7 @@ async def check_task(r):
         if not chat:
             raise web.HTTPNotFound(text="Задание не найдено")
         if chat.startswith("bot:"):
-            raise Refused("Отправь подтверждение через бота.")
+            raise Refused("Перешли любое сообщение этого бота в чат с Bear Stars.")
         state = await core.subscription(r.app[BOT], chat, uid)
         if state == "no":
             raise Refused("Подписка не найдена.")
@@ -245,9 +248,9 @@ async def referrals(r):
             FROM users u LEFT JOIN ref_log l ON l.friend=u.id AND l.ref=u.ref
             WHERE u.ref=? ORDER BY u.id DESC LIMIT 200""", (uid,)).fetchall()
         total = one(db, "SELECT COUNT(*) FROM users WHERE ref=?", uid)
-        count, done = qualified(db, uid), core.done_count(db, uid)
+        count, done, need = qualified(db, uid), core.done_count(db, uid), core.ref_need(db)
     link = None
-    if done >= OPEN_REF:      # раньше приглашения всё равно не засчитываются
+    if done >= need:          # раньше приглашения всё равно не засчитываются
         try:
             name = (await r.app[BOT].me()).username
         except Exception:
@@ -255,7 +258,7 @@ async def referrals(r):
         link = f"https://t.me/{name}?start={uid}" if name else None
     return web.json_response({
         "referral_link": link,
-        "message": None if done >= OPEN_REF else f"Ссылка откроется после {OPEN_REF} заданий ({done}/{OPEN_REF})",
+        "message": None if done >= need else f"Ссылка откроется после {need} заданий ({done}/{need})",
         "total_invited": total, "referrals_qualified": count,
         "reward": REF_REWARD / 100, "tasks_needed": REF_TASKS,
         "items": [{"first_name": x["name"] or "Пользователь",
@@ -270,7 +273,19 @@ async def transactions(r):
         rows = db.execute("SELECT ts,status FROM tasks WHERE user=? ORDER BY ts DESC LIMIT 100", (r["uid"],)).fetchall()
         prizes = db.execute("SELECT ts,stars,kind FROM event_log WHERE user=? AND stars>0 ORDER BY ts DESC LIMIT 100",
                             (r["uid"],)).fetchall()
-    items = [{"title": "Новогодний сундук" if x["kind"] == "chest" else "Новогодний подарок", "type": "income",
+        friends = db.execute("SELECT l.ts,u.name FROM ref_log l LEFT JOIN users u ON u.id=l.friend WHERE l.ref=? "
+                             "ORDER BY l.ts DESC LIMIT 100", (r["uid"],)).fetchall()
+        codes = db.execute("SELECT code,amount,ts FROM used WHERE user=? AND amount>0 ORDER BY ts DESC LIMIT 100",
+                           (r["uid"],)).fetchall()
+        outs = db.execute("SELECT amount,status,ts FROM outs WHERE user=? ORDER BY id DESC LIMIT 100", (r["uid"],)).fetchall()
+    moves = {"wait": "Вывод: ожидает", "paid": "Вывод звёзд", "no": "Вывод отклонён, звёзды вернулись"}
+    more = [{"title": f"Друг: {x['name'] or 'Пользователь'}", "type": "income", "amount": REF_REWARD / 100,
+             "created_at": x["ts"]} for x in friends]
+    more += [{"title": f"Промокод {x['code']}", "type": "income", "amount": x["amount"] / 100,
+              "created_at": x["ts"]} for x in codes]
+    more += [{"title": moves.get(x["status"], "Вывод звёзд"), "type": "withdrawal",
+              "amount": None if x["status"] == "no" else -x["amount"] / 100, "created_at": x["ts"]} for x in outs]
+    items = more + [{"title": "Новогодний сундук" if x["kind"] == "chest" else "Новогодний подарок", "type": "income",
               "amount": x["stars"] / 100, "created_at": x["ts"]} for x in prizes] + [{
         "title": titles.get(x["status"], "Задание на проверке"),
         "type": "income" if x["status"] == "done" else "pending",
@@ -313,6 +328,7 @@ async def admin_stats(r):
     with session() as db:
         wait = db.execute("SELECT COUNT(*),COALESCE(SUM(amount),0) FROM outs WHERE status='wait'").fetchone()
         return web.json_response({
+            "ref_limit": core.ref_need(db) > 0, "ref_need": core.OPEN_REF,
             "users": one(db, "SELECT COUNT(*) FROM users"),
             "balance": one(db, "SELECT COALESCE(SUM(balance),0) FROM users") / 100,
             "active_tasks": one(db, "SELECT COUNT(*) FROM camps WHERE active=1"),
@@ -331,8 +347,8 @@ async def admin_users(r):
     if re.fullmatch(r"[0-9]{1,18}", q):
         where, args = "WHERE id=?", (int(q),)
     elif q:
-        where = r"WHERE name LIKE ? ESCAPE '\'"
-        args = ("%" + re.sub(r"([\\%_])", r"\\\1", q) + "%",)
+        where = r"WHERE fold(name) LIKE ? ESCAPE '\'"
+        args = ("%" + re.sub(r"([\\%_])", r"\\\1", q.lower()) + "%",)
     with session() as db:
         rows = db.execute(f"SELECT * FROM users {where} ORDER BY id DESC LIMIT 30", args).fetchall()
     return web.json_response({"items": [user_json(x) for x in rows]})
@@ -370,7 +386,6 @@ async def admin_db_table(r):
         people = [c for c in DB_USER.get(table, ("user", "user_id")) if c in columns]
         where, args = "", []
         if q:
-            db.create_function("fold", 1, lambda v: str(v if v is not None else "").lower(), deterministic=True)
             like = "%" + re.sub(r"([\\%_])", r"\\\1", q.lower()) + "%"
             tests = [f"""fold("{c}") LIKE ? ESCAPE '\\'""" for c in columns]
             tests += [f""""{c}" IN (SELECT id FROM users WHERE fold(name) LIKE ? ESCAPE '\\')""" for c in people]
@@ -480,6 +495,16 @@ async def admin_ref_edit(r):
         core.audit(db, "web", "ref_" + action, user=uid, friend=friend, old=old, new=new)
         card = ref_card(db, uid)
     return web.json_response(card)
+
+
+async def admin_ref_limit(r):
+    on = (await body(r)).get("on")
+    if not isinstance(on, bool):
+        raise Refused("Некорректный статус")
+    with session() as db:
+        core.set_ref_limit(db, on, "web")
+    return web.json_response({"ref_limit": on, "message": f"Ссылка открывается после {core.OPEN_REF} заданий" if on
+                              else "Ссылка открыта всем сразу"})
 
 
 async def admin_user(r):
@@ -823,6 +848,7 @@ def make_app():
     get("/api/admin/refs", admin_refs)
     get("/api/admin/refs/{uid%s}" % NUM, admin_ref_user)
     post("/api/admin/refs/{uid%s}" % NUM, admin_ref_edit)
+    post("/api/admin/ref-limit", admin_ref_limit)
     get("/api/admin/camps", admin_camps)
     post("/api/admin/camps", admin_create_camp)
     post("/api/admin/camps/{cid%s}/stop" % NUM, admin_stop_camp)

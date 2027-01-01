@@ -157,7 +157,7 @@ function taskView(t) {
   let holdInfo = '';
   if (wait) {
     holdInfo = `<p>${k === 'bot'
-      ? 'Скриншот проверяет администратор. Награда начисляется после одобрения.'
+      ? 'Проверяет администратор. Награда начисляется после одобрения.'
       : 'Подписка проверяется. Обычно это занимает пару секунд.'}</p>`;
   }
   // Bot tasks are reviewed through the bot/admin flow; the WebApp check endpoint is for channel subscriptions.
@@ -274,8 +274,17 @@ function watch() {
 }
 
 
+// Выключатель «5 заданий для реф-ссылки»
+$('#adminStats').insertAdjacentHTML('afterend','<div class="card setting" id="refLimit" hidden><b>Реферальная ссылка</b><small></small><div class="seg" style="grid-template-columns:1fr 1fr"><button data-ref-limit="on"></button><button data-ref-limit="off">Сразу всем</button></div></div>');
+function drawRefLimit(on,need){
+ const box=$('#refLimit');if(typeof on!=='boolean')return;
+ box.hidden=false;if(need)box.querySelector('[data-ref-limit="on"]').textContent='После '+need+' заданий';
+ box.querySelector('small').textContent=on?'Ограничение включено: сначала задания, потом ссылка.':'Ограничение выключено: ссылка открыта каждому игроку.';
+ box.querySelectorAll('button').forEach(b=>{const x=(b.dataset.refLimit==='on')===on;b.classList.toggle('on',x);b.setAttribute('aria-pressed',x);});
+}
 async function loadAdmin(){
  const s=await api('/api/admin/stats');
+ drawRefLimit(s.ref_limit,s.ref_need);
  $('#adminStats').innerHTML=[['Пользователей',s.users],['Баланс пользователей',money(s.balance)+' Stars'],['Активных заданий',s.active_tasks],['Заявок на вывод',s.pending_withdrawals],['Сумма заявок',money(s.pending_amount)+' Stars'],['Выплачено',money(s.paid_amount)+' Stars']].map(([k,v])=>'<div><b>'+esc(v)+'</b>'+esc(k)+'</div>').join('');
  await loadAdminUsers($('#adminQuery').value.trim());
  await loadAdminManagement();
@@ -372,6 +381,7 @@ document.addEventListener('click', e => {
   tg?.HapticFeedback?.selectionChanged?.();
   const d = b.dataset;
   if(d.go){go(d.go);if(d.go==='admin')return act(b,loadAdmin);return;}
+  if(d.refLimit)return act(b,async()=>{const r=await api('/api/admin/ref-limit',{on:d.refLimit==='on'});drawRefLimit(r.ref_limit);toast(r.message);});
   if(b.id==='adminSearch')return act(b,()=>loadAdminUsers($('#adminQuery').value.trim()));
   if(d.adminBalance)return act(b,async()=>{const amount=Number($('#adminBalanceAmount').value);if(!Number.isFinite(amount)||amount<0)throw new Error('Укажи корректную сумму.');await api('/api/admin/users/'+encodeURIComponent(d.adminBalance)+'/balance',{action:$('#adminBalanceAction').value,amount});toast('Баланс обновлён');await loadAdminUser(d.adminBalance);await loadAdmin();});
   if(d.adminBan)return act(b,async()=>{const banned=d.adminBan==='ban';await api('/api/admin/users/'+encodeURIComponent(b.dataset.uid)+'/ban',{banned});toast(banned?'Пользователь заблокирован':'Блокировка снята');await loadAdminUser(b.dataset.uid);await loadAdminUsers($('#adminQuery').value.trim());});
@@ -521,6 +531,9 @@ document.addEventListener('pointerdown', e => {
   b.append(wave);
   setTimeout(() => wave.remove(), 500);
 });
+
+$('#campKind').insertAdjacentHTML('afterend','<p class="admin-caption" id="campBotNote" hidden>Сначала проверь сам: запусти бота и попробуй переслать его сообщение. Если пересылка запрещена, задание выполнить не получится.</p>');
+$('#campKind').addEventListener('change',e=>{$('#campBotNote').hidden=e.target.value!=='bot';});
 
 paint();
 tg?.BackButton?.onClick(() => $('#sheet').open ? $('#sheet').close() : go('home'));
