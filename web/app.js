@@ -162,11 +162,12 @@ function taskView(t) {
   }
   // Bot tasks are reviewed through the bot/admin flow; the WebApp check endpoint is for channel subscriptions.
   const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}${k === 'bot' ? '' : `<button class="btn tonal" data-check="${id}">Проверить</button>`}</div>`;
-  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} ★</span></div><p>${esc(t.description)}</p>${holdInfo}${buttons}</article>`;
+  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} <em class="star" role="img" aria-label="Stars"></em></span></div><p>${esc(t.description)}</p>${holdInfo}${buttons}</article>`;
 }
 
 function setNum(el, value) {
   if (!has(value)) { el.textContent = '—'; delete el.dataset.v; return; }
+  el.parentElement.style.setProperty('--n', money(value).length);
   const from = Number(el.dataset.v) || 0, to = Number(value), start = performance.now();
   el.dataset.v = to;
   if (firstLoad || from === to) { el.textContent = money(to); return; }

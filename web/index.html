@@ -10,8 +10,8 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;700&family=Unbounded:wght@500;700&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0..1,0&icon_names=account_balance_wallet,campaign,check_circle,content_copy,contrast,group,home,north_east,palette,person,redeem,schedule,smart_toy,south_west,task_alt&display=block">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="style-v2.css?v=10">
-<link rel="stylesheet" href="admin-db.css?v=1798806247">
+<link rel="stylesheet" href="style-v2.css?v=1798806674">
+<link rel="stylesheet" href="admin-db.css?v=1798806674">
 <script src="config.js?v=20270101172433"></script>
 <script src="boot.js?v=1"></script>
 <meta name="ny-end" content="1799953200" data-newyear>
@@ -25,7 +25,7 @@
 <main>
 <section id="home" class="page on first">
   <h1 id="hello">Привет!</h1>
-  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Твой баланс</p><div class="sum"><span data-num="balance">—</span><small>Stars</small></div>
+  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Твой баланс</p><div class="sum"><span data-num="balance">—</span><span class="star" role="img" aria-label="Stars"></span></div>
     <div class="row"><button class="btn" data-go="wallet"><i>north_east</i>Вывести</button><button class="btn tonal" data-promo><i>redeem</i>Промокод</button></div></div>
   <div class="stats"><div><b data-num="total_earned">—</b>Всего заработано</div><div><b data-num="tasks_completed">—</b>Выполнено заданий</div><div><b data-num="referrals_count">—</b>Приглашено</div><div><b data-num="referrals_qualified">—</b>Засчитано рефералов</div></div>
   <div class="row"><button class="btn tonal" data-go="tasks"><i>task_alt</i>К заданиям</button><button class="btn tonal" data-go="referrals"><i>group</i>Пригласить</button></div>
@@ -35,7 +35,7 @@
   <div class="chips"><button class="on" data-filter="all">Все</button><button data-filter="channel">Каналы</button><button data-filter="bot">Боты</button><button data-filter="done">Выполненные</button></div>
   <div id="taskList"></div></section>
 <section id="wallet" class="page"><h1>Кошелёк</h1>
-  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Доступно</p><div class="sum"><span data-num="balance">—</span><small>Stars</small></div></div>
+  <div class="hero"><img src="assets/bear-logo.webp" alt=""><p>Доступно</p><div class="sum"><span data-num="balance">—</span><span class="star" role="img" aria-label="Stars"></span></div></div>
   <div class="stats"><div><b data-num="total_earned">—</b>Всего заработано</div><div><b data-num="total_withdrawn">—</b>Всего выведено</div></div>
   <h2>Вывод Stars</h2><div id="amounts"></div><button class="btn wide" id="withdraw" disabled>Выбери сумму</button>
   <p class="note">Минимум 25 Stars. Весь баланс — от 1000. Одновременно может быть только одна заявка. Нужен username в Telegram; при выводе бот проверяет, что ты всё ещё подписан на каналы из заданий.</p>
@@ -152,8 +152,8 @@
 <nav><button class="on" data-go="home"><i>home</i>Главная</button><button data-go="tasks"><i>task_alt</i>Задания</button><button data-go="wallet"><i>account_balance_wallet</i>Кошелёк</button><button data-go="referrals"><i>group</i>Рефералы</button><button data-go="profile"><i>person</i>Профиль</button></nav>
 <dialog id="sheet"></dialog>
 <div id="toast" role="status"></div>
-<script src="app.js?v=11"></script>
-<script src="admin-db.js?v=1798806247"></script>
+<script src="app.js?v=1798806674"></script>
+<script src="admin-db.js?v=1798806674"></script>
 <script src="newyear.js?v=1799953200" data-newyear></script>
 <script src="tour.js?v=1798801402" data-tour></script>
 </body>
