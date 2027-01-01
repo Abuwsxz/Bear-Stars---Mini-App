@@ -168,7 +168,7 @@ function taskView(t) {
 function setNum(el, value) {
   if (!has(value)) { el.textContent = '—'; delete el.dataset.v; return; }
   el.parentElement.style.setProperty('--n', money(value).length);
-  const from = Number(el.dataset.v) || 0, to = Number(value), start = performance.now();
+  const to = Number(value), from = has(el.dataset.v) ? Number(el.dataset.v) : to, start = performance.now();
   el.dataset.v = to;
   if (firstLoad || from === to) { el.textContent = money(to); return; }
   const frame = now => {
@@ -191,31 +191,86 @@ function renderWallet() {
   b.textContent = pending ? 'Заявка уже на рассмотрении' : !S.amount ? 'Выбери сумму' : S.amount === 'all' ? 'Вывести весь баланс' : `Вывести ${S.amount} Stars`;
 }
 
+// Перерисовываем только открытый экран. Остальные помечаем и обновляем, когда их откроют.
+const stale = new Set();
+function put(sel, html) {
+  const el = $(sel);
+  if (el.html === html) return;                         // ничего не изменилось: страницу не трогаем
+  el.html = html;
+  el.innerHTML = html;
+}
+const person = () => S.me?.user || tg?.initDataUnsafe?.user || {};
+const VIEWS = {
+  home() {
+    const user = person();
+    $('#hello').textContent = user.first_name ? `Привет, ${user.first_name}!` : 'Привет!';
+    put('#recent', list('transactions', txView, 'Операций пока нет.', undefined, 3));
+  },
+  tasks() {
+    put('#taskList', list('tasks', taskView, 'Здесь пока нет заданий.', t =>
+      S.filter === 'all' || (S.filter === 'done' ? DONE.includes(status(t)) : kind(t) === S.filter && !DONE.includes(status(t)))));
+  },
+  wallet() {
+    put('#txList', list('transactions', txView, 'Здесь появятся начисления и выводы.'));
+    put('#wdList', list('withdrawals', w => row('north_east', `${money(w.amount)} Stars`, date(w.created_at), w.status_label || w.status || '—'), 'Заявок пока нет.'));
+    renderWallet();
+  },
+  referrals() {
+    const ref = S.referrals || {}, me = S.me || {};
+    $('#link').textContent = ref.referral_link || ref.message || S.err.referrals || 'Ссылка пока недоступна';
+    $('#refNote').textContent = ref.reward ? `+${money(ref.reward)} Stars за друга, который выполнит ${ref.tasks_needed} задания` : '';
+    $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
+    $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
+    put('#refList', list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.'));
+  },
+  profile() {
+    const me = S.me || {}, user = person(), photo = tg?.initDataUnsafe?.user?.photo_url || user.photo_url;
+    $('#name').textContent = user.first_name || 'Профиль';
+    $('#uname').textContent = user.username ? '@' + user.username : 'Username не указан';
+    $('#uid').textContent = user.id ?? '—';
+    $('#ustatus').textContent = me.status_label || me.status || '—';
+    put('#avatar', photo ? `<img src="${esc(photo)}" alt="">` : esc((user.first_name || '?')[0]));
+    $('#adminEntry').hidden = me.is_admin !== true;
+  }
+};
+function view(id) {
+  if (!stale.delete(id)) return;
+  $$('#' + id + ' [data-num]').forEach(el => setNum(el, S.me?.[el.dataset.num]));
+  VIEWS[id]();
+}
 function render() {
-  const me = S.me || {};
-  const user = me.user || tg?.initDataUnsafe?.user || {};
-  const photo = tg?.initDataUnsafe?.user?.photo_url || user.photo_url;
-  $$('[data-num]').forEach(el => setNum(el, me[el.dataset.num]));
-  $('#hello').textContent = user.first_name ? `Привет, ${user.first_name}!` : 'Привет!';
-  $('#name').textContent = user.first_name || 'Профиль';
-  $('#uname').textContent = user.username ? '@' + user.username : 'Username не указан';
-  $('#uid').textContent = user.id ?? '—';
-  $('#ustatus').textContent = me.status_label || me.status || '—';
-  $('#avatar').innerHTML = photo ? `<img src="${esc(photo)}" alt="">` : esc((user.first_name || '?')[0]);
-  $('#recent').innerHTML = list('transactions', txView, 'Операций пока нет.', undefined, 3);
-  $('#txList').innerHTML = list('transactions', txView, 'Здесь появятся начисления и выводы.');
-  $('#wdList').innerHTML = list('withdrawals', w => row('north_east', `${money(w.amount)} Stars`, date(w.created_at), w.status_label || w.status || '—'), 'Заявок пока нет.');
-  $('#taskList').innerHTML = list('tasks', taskView, 'Здесь пока нет заданий.', t =>
-    S.filter === 'all' || (S.filter === 'done' ? DONE.includes(status(t)) : kind(t) === S.filter && !DONE.includes(status(t))));
-  const ref = S.referrals || {};
-  $('#link').textContent = ref.referral_link || ref.message || S.err.referrals || 'Ссылка пока недоступна';
-  $('#refNote').textContent = ref.reward ? `+${money(ref.reward)} Stars за друга, который выполнит ${ref.tasks_needed} задания` : '';
-  $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
-  $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
-  $('#refList').innerHTML = list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.');
-  const adminEntry=$('#adminEntry');
-  if(adminEntry) adminEntry.hidden=me.is_admin!==true;
-  renderWallet();
+  Object.keys(VIEWS).forEach(id => stale.add(id));
+  view($('.page.on').id);
+}
+
+// ---------- графика: min, mid, max ----------
+const GFX = { min: 'Минимум', mid: 'Средняя', max: 'Максимум' };
+const GFX_ABOUT = { min: 'Без анимаций. Быстрее всего и бережёт батарею.', mid: 'Красиво и плавно. Подходит большинству телефонов.', max: 'Все украшения и эффекты. Для мощных телефонов.' };
+$('#profile .card.row').insertAdjacentHTML('afterend', `<div class="card setting" id="gfx"><b>Графика</b><small></small><div class="seg">${Object.entries(GFX).map(([k, v]) => `<button data-gfx="${k}">${v}</button>`).join('')}</div></div>`);
+function graphics(level) {
+  if (level) root.dataset.gfx = level;
+  const now = root.dataset.gfx;
+  $$('#gfx [data-gfx]').forEach(b => { b.classList.toggle('on', b.dataset.gfx === now); b.setAttribute('aria-pressed', b.dataset.gfx === now); });
+  $('#gfx small').textContent = GFX_ABOUT[now];
+}
+graphics();
+// Если игрок сам не выбирал, а переходы несколько раз подряд идут рывками, снижаем на одну ступень.
+let jank = 0;
+function watch() {
+  if (store.get('gfx') || root.dataset.gfx === 'min' || document.hidden || $('#tour')) return;
+  let last = 0, slow = 0, n = 0;
+  const f = t => {
+    if (last && t - last > 45) slow++;
+    last = t;
+    if (++n < 14) return requestAnimationFrame(f);
+    jank = slow >= 4 ? jank + 1 : 0;
+    if (jank < 3 || document.hidden) return;
+    jank = 0;
+    graphics(root.dataset.gfx === 'max' ? 'mid' : 'min');
+    store.set('gfxAuto', root.dataset.gfx);
+    toast('Графика упрощена для плавности. Изменить: Профиль → Графика');
+  };
+  requestAnimationFrame(f);
 }
 
 
@@ -281,7 +336,9 @@ const backButton = () => tg?.BackButton?.[$('#sheet').open || !$('#home').classL
 function go(id) {
   $$('.page').forEach(p => p.classList.toggle('on', p.id === id));
   $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.go === id));
+  view(id);
   window.scrollTo(0, 0);
+  watch();
   backButton();
 }
 function sheet(html) {
@@ -402,6 +459,7 @@ document.addEventListener('click', e => {
     return paint();
   }
   if (d.h) { root.style.setProperty('--h', d.h); store.set('hue', d.h); return paint(); }
+  if (d.gfx) { store.set('gfx', d.gfx); return graphics(d.gfx); }
   if (d.info==='support') return act(b,async()=>{
     const result=await api('/api/support');
     const cards=result.items.map(x=>'<article class="support-profile">'+(x.avatar_url?'<img class="support-avatar" src="'+esc(apiUrl(x.avatar_url))+'" alt="">':'<div class="support-avatar support-avatar-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div class="support-profile-body"><span class="support-role">'+esc(x.role)+'</span><b>'+esc(x.name)+'</b><p>'+esc(x.bio||'Команда Bear Stars')+'</p>'+(x.username?'<a class="btn support-link" href="https://t.me/'+encodeURIComponent(x.username)+'" target="_blank" rel="noopener">Написать @'+esc(x.username)+'</a>':'<span class="admin-caption">Username не указан</span>')+'</div></article>').join('');

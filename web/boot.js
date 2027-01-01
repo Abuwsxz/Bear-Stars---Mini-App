@@ -1,6 +1,9 @@
 // Запускается до отрисовки страницы: тема, цвет и размер окна сразу правильные, без мигания.
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp, root = document.documentElement, theme, hue;
+  var gfx;
+  try { gfx = localStorage.getItem('gfx') || localStorage.getItem('gfxAuto'); } catch (e) {}
+  root.dataset.gfx = /^(min|mid|max)$/.test(gfx) ? gfx : 'mid';
   try { theme = localStorage.getItem('theme'); hue = localStorage.getItem('hue'); } catch (e) {}
   root.dataset.theme = theme || (tg && tg.colorScheme) || 'dark';
   root.style.setProperty('--h', hue || '255');

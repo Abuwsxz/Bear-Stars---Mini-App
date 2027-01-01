@@ -18,7 +18,7 @@ push() {
 }
 
 on() {
-  local day="${1:-$(date +%Y)-01-14}" end
+  local day="${1:-$(date +%Y)-01-14}" end v; v=$(date +%s)
   end=$(date -d "$day +1 day" +%s 2>/dev/null) || die "дата нужна в виде 2027-01-14"
   [ "$end" -gt "$(date +%s)" ] || die "дата $day уже прошла"
   git pull -q --ff-only origin main || die "не удалось обновить репозиторий"
@@ -26,7 +26,7 @@ on() {
   cp termux/newyear/assets/bear-newyear.webp web/assets/ || die "нет картинки мишки"
   # все новогодние строки помечены data-newyear: по этой метке off их и убирает
   sed -i '/data-newyear/d' web/index.html
-  sed -i "s|^</head>|<meta name=\"ny-end\" content=\"$end\" data-newyear>\n<link rel=\"stylesheet\" href=\"newyear.css?v=$end\" data-newyear>\n</head>|; s|^</body>|<script src=\"newyear.js?v=$end\" data-newyear></script>\n</body>|" web/index.html
+  sed -i "s|^</head>|<meta name=\"ny-end\" content=\"$end\" data-newyear>\n<link rel=\"stylesheet\" href=\"newyear.css?v=$v\" data-newyear>\n</head>|; s|^</body>|<script src=\"newyear.js?v=$v\" data-newyear></script>\n</body>|" web/index.html
   [ "$(grep -c data-newyear web/index.html)" = 3 ] || { git checkout -q web/index.html; die "index.html отличается, не меняю"; }
   echo "NY_END=$end" > "$CONF"
   git add "$CONF" web/index.html web/newyear.css web/newyear.js web/assets/bear-newyear.webp

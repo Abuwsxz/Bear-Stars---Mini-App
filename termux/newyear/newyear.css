@@ -5,12 +5,23 @@ html.ny .hero .btn.tonal{background:#ffffff2e;color:#fff}
 html.ny .ref-note{color:#fff}
 html.ny .logo{background:linear-gradient(135deg,#1b4c9c,#a31f3d)}
 html.ny .logo img{width:88%;height:88%}
-#nySnow{position:fixed;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
-[data-theme=light] #nySnow{opacity:.55}
-#nyLights{display:flex;justify-content:space-between;max-width:560px;margin:8px auto 0;padding:0 20px;position:relative}
+html:not(.ny) #nySnow,html:not(.ny) #nyLights,html.ny-play body>#nySnow,[data-gfx=min] #nySnow,[data-gfx=mid] #nySnow>div+div{display:none}
+#nySnow{position:fixed;inset:0;overflow:hidden;z-index:1;pointer-events:none;opacity:.7}
+[data-theme=light] #nySnow{opacity:.5}
+#nySnow>div{position:absolute;left:-16px;right:-16px;top:-800px;bottom:0;background-size:420px 800px;animation:fall 26s linear infinite;will-change:transform}
+#nySnow>div+div{animation-duration:15s}
+@keyframes fall{25%{transform:translate3d(10px,200px,0)}50%{transform:translate3d(0,400px,0)}75%{transform:translate3d(-10px,600px,0)}to{transform:translate3d(0,800px,0)}}
+#nyLights{position:relative;height:17px;max-width:560px;margin:8px auto 0}
 #nyLights::before{content:"";position:absolute;left:16px;right:16px;top:2px;border-top:2px solid var(--ol)}
-#nyLights span{width:9px;height:13px;border-radius:4px 4px 6px 6px;background:var(--c);animation:bulb 1.6s infinite alternate;animation-delay:var(--d)}
-@keyframes bulb{from{opacity:.35}to{opacity:1;box-shadow:0 3px 12px var(--c)}}
+#nyLights>div{position:absolute;inset:0 20px auto;display:flex;justify-content:space-between}
+#nyLights span{width:9px;height:13px;border-radius:4px 4px 6px 6px;background:var(--c);opacity:.4}
+#nyLights .c0{--c:#ff4d5e}#nyLights .c1{--c:#ffd166}#nyLights .c2{--c:#4dd394}#nyLights .c3{--c:#5aa9ff}
+#nyLights .lit span{opacity:1;box-shadow:0 3px 12px var(--c)}#nyLights .lit .no{visibility:hidden}
+#nyLights .lit{animation:bulb 1.6s infinite alternate;will-change:opacity}
+#nyLights .l1{animation-delay:-.4s}#nyLights .l2{animation-delay:-.8s}#nyLights .l3{animation-delay:-1.2s}
+@keyframes bulb{from{opacity:.05}to{opacity:1}}
+[data-gfx=min] #nyLights .lit{will-change:auto}[data-gfx=min] #nyLights .lit span{box-shadow:none}
+[data-gfx=mid] .ny-gifts button{animation:none!important}
 .ny-card{display:flex;align-items:center;gap:14px;width:100%;margin-top:8px;padding:14px 18px;text-align:left;border-radius:28px;background:linear-gradient(120deg,#a31f3d,#d9483b);color:#fff}
 .ny-card img{width:58px;height:auto;flex:none}
 .ny-card span{flex:1;min-width:0}.ny-card b{display:block;font-size:17px}.ny-card small{font-size:12px;opacity:.9}

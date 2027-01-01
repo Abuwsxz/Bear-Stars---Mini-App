@@ -3,63 +3,59 @@
 // Когда срок выходит, страница сама возвращается к обычному виду, даже если файлы ещё не удалены.
 (() => {
   let end = Number($('meta[name="ny-end"]')?.content) || 0;
-  let N = null, error = '', playing = false, over = false, stopSnow = () => {};
+  let N = null, error = '', playing = false, over = false;
   if (Date.now() / 1000 >= end) return;
 
   const BEAR = 'assets/bear-newyear.webp';
-  const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
   const normal = $$('.logo img').map(img => [img, img.getAttribute('src')]);
   const esc2 = v => esc(money(v));
 
   // ---------- оформление ----------
-  root.classList.add('ny');
-  normal.forEach(([img]) => { img.src = BEAR; });
   const add = (where, place, html) => { where.insertAdjacentHTML(place, html); };
-  add($('header'), 'afterend', '<div id="nyLights">' + Array.from({ length: 15 }, () => '<span></span>').join('') + '</div>');
-  $$('#nyLights span').forEach((el, i) => {
-    el.style.setProperty('--c', ['#ff4d5e', '#ffd166', '#4dd394', '#5aa9ff'][i % 4]);
-    el.style.setProperty('--d', (i % 4) * -0.4 + 's');
-  });
+  // Гирлянда: тусклые лампочки и четыре слоя ярких (по цветам). Мигает только прозрачность слоёв.
+  const bulbs = k => Array.from({ length: 15 }, (_, i) => `<span class="c${i % 4}${k < 0 || i % 4 === k ? '' : ' no'}"></span>`).join('');
+  add($('header'), 'afterend', `<div id="nyLights"><div>${bulbs(-1)}</div>${[0, 1, 2, 3].map(k => `<div class="lit l${k}">${bulbs(k)}</div>`).join('')}</div>`);
   add($('#home .hero'), 'afterend', `<button class="ny-card" data-go="newyear"><img src="${BEAR}" alt=""><span><b>Новогодний ивент</b><small id="nyCardText">Подарки, игра и сундук</small></span><i>north_east</i></button>`);
   add($('main'), 'beforeend', '<section id="newyear" class="page"></section>');
 
-  function snow() {
-    if (calm) return () => {};
-    const c = document.createElement('canvas'), x = c.getContext('2d');
-    c.id = 'nySnow';
-    document.body.append(c);
-    const size = () => { c.width = innerWidth; c.height = innerHeight; };
-    size();
-    addEventListener('resize', size);
-    const F = Array.from({ length: 34 }, () => ({ x: Math.random(), y: Math.random(), r: 1 + Math.random() * 2.6, v: .02 + Math.random() * .05, p: Math.random() * 6 }));
-    let id = 0, last = 0;
-    const draw = t => {
-      id = requestAnimationFrame(draw);
-      if (playing || t - last < 33) return;              // 30 кадров хватает, телефон не греется
-      const dt = Math.min(.1, (t - last) / 1000);
-      last = t;
-      x.clearRect(0, 0, c.width, c.height);
-      x.fillStyle = root.dataset.theme === 'light' ? '#7fa3dc' : '#fff';
-      x.globalAlpha = .7;
-      for (const f of F) {
-        f.y += f.v * dt;
-        if (f.y > 1.02) { f.y = -.02; f.x = Math.random(); }
-        x.beginPath();
-        x.arc(f.x * c.width + Math.sin(t / 1400 + f.p) * 12, f.y * c.height, f.r, 0, 7);
-        x.fill();
-      }
-    };
-    id = requestAnimationFrame(draw);
-    return () => { cancelAnimationFrame(id); removeEventListener('resize', size); c.remove(); };
+  // Снег: готовая картинка со снежинками, которую двигает видеокарта. Процессор в этом не участвует.
+  const sky = document.createElement('div');
+  sky.id = 'nySnow';
+  sky.innerHTML = '<div></div><div></div>';
+  document.body.append(sky);
+  function flakes() {
+    const color = root.dataset.theme === 'light' ? '%237fa3dc' : 'white';
+    [...sky.children].forEach((el, k) => {
+      const dots = Array.from({ length: k ? 9 : 15 }, () => `<circle cx='${(6 + Math.random() * 408).toFixed()}' cy='${(6 + Math.random() * 788).toFixed()}' r='${(k ? 2.4 + Math.random() * 1.6 : 1 + Math.random() * 1.4).toFixed(1)}'/>`).join('');
+      el.style.backgroundImage = `url("data:image/svg+xml,${`<svg xmlns='http://www.w3.org/2000/svg' width='420' height='800' fill='${color}'>${dots}</svg>`.replace(/</g, '%3C').replace(/>/g, '%3E')}")`;
+    });
   }
-  stopSnow = snow();
+  flakes();
+  let shade = root.dataset.theme;
+  const themeWatch = new MutationObserver(() => { if (shade !== root.dataset.theme) { shade = root.dataset.theme; flakes(); } });
+  themeWatch.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+
+  // ---------- выключатель зимней темы: убирает украшения, сам ивент остаётся ----------
+  add($('#gfx'), 'beforebegin', '<div class="card setting line" id="nyTheme"><span><b>Зимняя тема</b><small>Снег, гирлянда и праздничные цвета</small></span><button class="switch" data-winter role="switch" aria-label="Зимняя тема"></button></div>');
+  function dress(on) {
+    root.classList.toggle('ny', on);
+    normal.forEach(([img, src]) => { img.src = on ? BEAR : src; });
+    $('[data-winter]').classList.toggle('on', on);
+    $('[data-winter]').setAttribute('aria-checked', on);
+  }
+  dress(store.get('winter') !== 'off');
+  $('[data-winter]').addEventListener('click', () => {
+    const on = !root.classList.contains('ny');
+    store.set('winter', on ? 'on' : 'off');
+    dress(on);
+  });
 
   function finish() {
     if (over) return;
     over = true;
-    stopSnow();
+    themeWatch.disconnect();
     if ($('#newyear').classList.contains('on')) go('home');
-    ['#nyLights', '.ny-card', '#newyear', '#nyGame'].forEach(s => $(s)?.remove());
+    ['#nySnow', '#nyTheme', '#nyLights', '.ny-card', '#newyear', '#nyGame'].forEach(s => $(s)?.remove());
     normal.forEach(([img, src]) => { img.src = src; });
     root.classList.remove('ny');
   }
@@ -115,8 +111,10 @@
     const r = await api('/api/newyear/start', {});
     N = r.state;
     playing = true;
+    root.classList.add('ny-play');
     const score = await run();
     playing = false;
+    root.classList.remove('ny-play');
     let result, fail;
     for (let i = 0; i < 3 && !result; i++) {            // повтор безопасен: сервер засчитает игру один раз
       try { result = await api('/api/newyear/finish', { game: r.game, score }); }

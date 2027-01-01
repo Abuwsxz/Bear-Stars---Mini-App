@@ -46,3 +46,4 @@
 @keyframes tCardIn{from{transform:scale(.3);opacity:0}}
 #tBlack{position:absolute;inset:0;z-index:15;background:#08060f;transition:opacity .6s}
 .tour-help li{margin:8px 0 8px 20px;color:var(--onv)}
+#tour #nyTheme{display:none}

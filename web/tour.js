@@ -70,7 +70,9 @@
     view.append($('nav'), $('#toast'));
     const logos = $$('.logo img');
     if (winter) { root.classList.remove('ny'); lights.style.display = nyCard.style.display = 'none'; logos.forEach(i => { i.src = LOGO; }); }
+    else if (nyCard) nyCard.style.display = 'none';
     root.dataset.theme = 'dark';
+    root.dataset.gfx = 'max';                           // ролик всегда в полной красоте, настройка не меняется
     root.style.setProperty('--h', '255');
 
     const server = demo(bot ? `https://t.me/${bot}?start=777` : 'https://t.me/');
