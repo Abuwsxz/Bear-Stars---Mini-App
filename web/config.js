@@ -1,2 +1,2 @@
 // Automatically updated by the Bear Stars Termux launcher.
-window.BEAR_STARS_API = "https://senate-cheque-euro-location.trycloudflare.com";
+window.BEAR_STARS_API = "https://eva-proceeding-shorter-statewide.trycloudflare.com";
