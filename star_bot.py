@@ -1,55 +1,73 @@
 """Bear Stars: бот заданий со звёздами. pip install aiogram
-Запуск: задай переменные BOT_TOKEN и ADMIN_ID, затем python star_bot.py"""
-import asyncio, html, logging, os, random, sqlite3, time
+Запуск: задай переменные BOT_TOKEN и ADMIN_ID, затем python star_bot.py
+Рядом должны лежать core.py (общая логика с web_api.py) и папка banners."""
+import asyncio, html, logging, os, random, re, time
+from urllib.parse import urlencode
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (CallbackQuery, FSInputFile, InlineKeyboardButton as Btn,
-                           InlineKeyboardMarkup as Kb, InputMediaPhoto, Message,
-                           ChatMemberUpdated)
+from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, ChatMemberUpdated, FSInputFile,
+                           InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb,
+                           InputMediaPhoto, MenuButtonWebApp, Message, WebAppInfo)
 
-# все суммы в сотых долях звезды: 25 = 0.25 ⭐
-TASK_REWARD, REF_REWARD, MIN_WITHDRAW = 25, 100, 2500
-MIN_PRICE = 100          # меньше 1 ⭐ за подписчика от спонсора не берём
-OPEN_REF, REF_TASKS = 5, 3
-HOLD = 3 * 86400
-ADMIN = int(os.getenv("ADMIN_ID", "0"))
+import core
+from core import (ADMIN_ID as ADMIN, MIN_PRICE, MIN_WITHDRAW, OPEN_REF, REF_REWARD,
+                  REF_TASKS, TASK_REWARD, Limiter, Refused)
+
 assert MIN_PRICE * REF_TASKS > TASK_REWARD * REF_TASKS + REF_REWARD, "настройки ведут в минус"
 
-db = sqlite3.connect(os.getenv("DB", "bot.db"), isolation_level=None)
-db.executescript("""
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT, ref INTEGER,
- balance INTEGER DEFAULT 0, banned INTEGER DEFAULT 0, ref_paid INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS camps(id INTEGER PRIMARY KEY, chat TEXT, link TEXT,
- price INTEGER, slots INTEGER, active INTEGER DEFAULT 1);
-CREATE TABLE IF NOT EXISTS tasks(user INTEGER, camp INTEGER, chat TEXT, status TEXT,
- ts INTEGER, UNIQUE(user, chat));
-CREATE TABLE IF NOT EXISTS outs(id INTEGER PRIMARY KEY, user INTEGER, amount INTEGER,
- status TEXT DEFAULT 'wait');
-CREATE TABLE IF NOT EXISTS promos(code TEXT PRIMARY KEY, amount INTEGER, uses INTEGER);
-CREATE TABLE IF NOT EXISTS look(k TEXT PRIMARY KEY, v TEXT);
-CREATE TABLE IF NOT EXISTS used(code TEXT, user INTEGER, UNIQUE(code, user));
-""")
+WEB_APP = os.getenv("WEB_APP_URL", "https://bear-stars.tramplindonald2.workers.dev")
+REPORT_HOUR = int(os.getenv("REPORT_HOUR") or 9)    # во сколько (по часам телефона) слать отчёт и копию базы
 
-cols = {r[1] for r in db.execute("PRAGMA table_info(camps)")}
-if "track_link" not in cols:
-    db.execute("ALTER TABLE camps ADD COLUMN track_link TEXT")
-db.execute("""CREATE TABLE IF NOT EXISTS campaign_joins(
-    camp INTEGER, user_id INTEGER, username TEXT, first_name TEXT,
-    joined_at INTEGER, UNIQUE(camp, user_id))""")
+db = core.connect()
+core.init(db)
+
 
 def one(sql, *a):
-    row = db.execute(sql, a).fetchone()
-    return row[0] if row else None
+    return core.one(db, sql, *a)
+
+
+def saved(key):
+    return one("SELECT v FROM look WHERE k=?", key)
+
+
+# ---------- премиум-эмодзи ----------
+# Каждый значок в текстах можно заменить премиум-эмодзи: /admin → Оформление → Эмодзи в текстах.
+# Пока замена не задана, показывается обычный эмодзи.
+E = {"bear": "🐻", "star": "⭐", "fire": "🔥", "money": "💰", "check": "✅", "gift": "🎁",
+     "rocket": "🚀", "crown": "👑", "link": "🔗", "clock": "⏳", "warn": "⚠️", "party": "🎉",
+     "shield": "🛡", "chart": "📊", "friends": "🤝", "target": "🎯", "lock": "🔒", "sparkle": "✨"}
+E_NAMES = {"bear": "Мишка", "star": "Звезда", "fire": "Огонь", "money": "Деньги", "check": "Галочка",
+           "gift": "Подарок", "rocket": "Ракета", "crown": "Корона", "link": "Ссылка", "clock": "Часы",
+           "warn": "Внимание", "party": "Праздник", "shield": "Щит", "chart": "График",
+           "friends": "Друзья", "target": "Цель", "lock": "Замок", "sparkle": "Блеск"}
+
+
+def pe(name):
+    emoji_id = saved("e_" + name)
+    return f'<tg-emoji emoji-id="{html.escape(emoji_id)}">{E[name]}</tg-emoji>' if emoji_id else E[name]
+
+
+def plain(text):
+    """Тот же текст без премиум-эмодзи: запасной вариант, если Telegram их не принял."""
+    return re.sub(r'<tg-emoji emoji-id="[^"]*">(.*?)</tg-emoji>', r"\1", text)
+
 
 def stars(x):
+    """Сумма без разметки: для всплывающих окон и админских сообщений."""
     return f"{x / 100:g} ⭐"
 
+
+def st(x):
+    return f"{x / 100:g} {pe('star')}"
+
+
 def done_count(uid):
-    return one("SELECT COUNT(*) FROM tasks WHERE user=? AND status IN('done','revoked')", uid)
+    return core.done_count(db, uid)
+
 
 def free_slots(cid):
-    return one("SELECT slots-(SELECT COUNT(*) FROM tasks WHERE camp=camps.id AND status!='cancel') "
-               "FROM camps WHERE id=? AND active=1", cid) or 0
+    return core.free_slots(db, cid)
+
 
 def profit():
     """Заработано по подтверждённым подпискам минус всё, что обещано игрокам."""
@@ -61,117 +79,85 @@ def profit():
     promo_left = one("SELECT COALESCE(SUM(amount*uses),0) FROM promos")
     return income - tasks * TASK_REWARD - refs - promo_used - promo_left
 
+
 def register(uid, name, arg=""):
-    if one("SELECT 1 FROM users WHERE id=?", uid):
-        return
     ref = int(arg) if arg.isascii() and arg.isdigit() and len(arg) < 16 else None
     if ref == uid or not ref or done_count(ref) < OPEN_REF:
         ref = None
-    db.execute("INSERT INTO users(id,name,ref) VALUES(?,?,?)", (uid, name, ref))
+    db.execute("INSERT OR IGNORE INTO users(id,name,ref,joined) VALUES(?,?,?,?)",
+               (uid, name[:64], ref, int(time.time())))
 
-def confirm(uid, chat):
-    """Подписка выдержала 3 дня: платим игроку и, если пора, пригласившему."""
-    cur = db.execute("UPDATE tasks SET status='done' WHERE user=? AND chat=? AND status='hold'", (uid, chat))
-    if not cur.rowcount:
-        return
-    db.execute("UPDATE users SET balance=balance+? WHERE id=?", (TASK_REWARD, uid))
 
-async def subscribed(bot, chat, uid):
-    """True / False, а None значит проверить не получилось (никого не наказываем)."""
-    if chat.startswith("bot:"):
-        return None          # запуск чужого бота Telegram проверить не даёт
-    try:
-        m = await bot.get_chat_member(chat, uid)
-    except Exception:
-        logging.warning("Не могу проверить %s: бот точно админ?", chat)
-        return None
-    return m.status in ("member", "administrator", "creator") or bool(getattr(m, "is_member", False))
+def rank(n):
+    """Звание по числу заданий. Только для красоты, на награды не влияет."""
+    for need, title in ((100, "👑 Легенда"), (50, "💎 Профи"), (20, "🥇 Охотник"), (5, "🥈 Старатель")):
+        if n >= need:
+            return title, None
+    nxt = next(need for need in (5, 20, 50, 100) if n < need)
+    return "🥉 Новичок", nxt
+
 
 async def check_holds(bot):
-    for uid, chat in db.execute("SELECT user,chat FROM tasks WHERE status='hold' AND ts<=?",
-                                (int(time.time()) - HOLD,)).fetchall():
-        ok = await subscribed(bot, chat, uid)
-        if ok:
-            confirm(uid, chat)
-        elif ok is False:
+    rows = db.execute("SELECT user,chat FROM tasks WHERE status='hold' AND ts<=?",
+                      (int(time.time()) - core.HOLD,)).fetchall()
+    for uid, chat in rows:
+        state = await core.subscription(bot, chat, uid)
+        if state == "yes":
+            core.confirm(db, uid, chat)
+        elif state == "no":
             db.execute("UPDATE tasks SET status='cancel' WHERE user=? AND chat=? AND status='hold'", (uid, chat))
+        await asyncio.sleep(0.05)       # не упираемся в лимиты Telegram
 
-async def request_out(bot, uid, amount):
-    if one("SELECT 1 FROM outs WHERE user=? AND status='wait'", uid):
-        return "Твоя заявка уже на проверке.", 0
 
-    balance = one("SELECT balance FROM users WHERE id=? AND banned=0", uid)
-    if balance is None:
-        return "Аккаунт недоступен.", 0
-
-    if amount == 100000:
-        amount = balance
-        if amount < 100000:
-            return "Для заявки 1000+ ⭐ нужно накопить минимум 1000 ⭐.", 0
-
-    if amount not in (2500, 5000, 10000, 25000, 50000, 75000) and amount < 100000:
-        return "Недопустимая сумма.", 0
-
-    if balance < amount:
-        return f"Недостаточно звёзд. Баланс: {stars(balance)}.", 0
-
-    chats = db.execute(
-        "SELECT DISTINCT chat FROM tasks WHERE user=? AND status='done'",
-        (uid,)
-    ).fetchall()
-
-    missing = []
-    for (chat,) in chats:
-        if chat.startswith("bot:"):
-            continue
-        result = await subscribed(bot, chat, uid)
-        if result is None:
-            return f"Не удалось проверить подписку на {chat}. Попробуй позже.", 0
-        if result is False:
-            link = one(
-                "SELECT COALESCE(track_link,link) FROM camps WHERE chat=? ORDER BY active DESC LIMIT 1",
-                chat
-            )
-            missing.append(link or chat)
-
-    if missing:
-        return "Сначала подпишись обратно на каналы:\n" + "\n".join(missing), 0
-
-    cur = db.execute(
-        "UPDATE users SET balance=balance-? WHERE id=? AND balance>=? AND banned=0",
-        (amount, uid, amount)
-    )
-    if not cur.rowcount:
-        return "Не удалось создать заявку. Проверь баланс.", 0
-
-    db.execute("INSERT INTO outs(user,amount) VALUES(?,?)", (uid, amount))
-    return "Заявка создана. Подарок будет отправлен вручную.", amount
+# ---------- кнопки ----------
 
 def kb(*rows):
     return Kb(inline_keyboard=[[Btn(**b) for b in r] for r in rows])
 
-def button(text, data):
-    return {"text": text, "callback_data": data}
 
-SLOTS = {"tasks": "📋 Задания", "me": "👤 Профиль", "ref": "🔗 Пригласить",
-         "top": "🏆 Топ", "out": "💸 Вывод"}
-STYLES = {"tasks": "primary", "out": "success"}     # синий и зелёный
+def button(text, data, style=None):
+    b = {"text": text, "callback_data": data}
+    if style:
+        b["style"] = style
+    return b
 
-def saved(key):
-    return one("SELECT v FROM look WHERE k=?", key)
+
+styled = button
+
+SLOTS = {"app": "🚀 Открыть Bear Stars", "tasks": "🎯 Задания", "me": "💎 Профиль",
+         "ref": "🤝 Друзья", "top": "🏆 Топ", "out": "🎁 Вывод"}
+STYLES = {"app": "primary", "tasks": "success", "out": "success"}
+
 
 def menu_button(key):
     emoji, text = saved(key), SLOTS[key]
-    b = button(text.split(" ", 1)[1] if emoji else text, key)
+    b = {"text": text.split(" ", 1)[1] if emoji else text}
+    if key == "app":
+        b["web_app"] = {"url": WEB_APP}
+    else:
+        b["callback_data"] = key
     if emoji:
         b["icon_custom_emoji_id"] = emoji
     if key in STYLES:
         b["style"] = STYLES[key]
     return b
 
+
 def main_menu():
     b = menu_button
-    return kb([b("tasks"), b("me")], [b("ref"), b("top")], [b("out")])
+    rows = [[b("tasks"), b("me")], [b("ref"), b("top")], [b("out")]]
+    if WEB_APP:
+        rows.insert(0, [b("app")])
+    return kb(*rows)
+
+
+BACK = kb([button("⬅️ В меню", "home", "primary")])
+
+
+def bar(n, total):
+    n = min(n, total)
+    return "🟩" * n + "⬜" * (total - n) + f"  {n}/{total}"
+
 
 async def sticker(m):
     if saved("sticker"):
@@ -180,102 +166,151 @@ async def sticker(m):
         except Exception:
             logging.warning("Стикер не отправился")
 
-captcha, last, wizard, shots, editing = {}, {}, {}, {}, {}
+
+captcha, wizard, shots, editing = {}, {}, {}, {}
+fast = Limiter(1, 0.7)          # не чаще раза в 0.7 с
+hourly = Limiter(600, 3600)     # и не больше 600 действий в час
 user_r, admin_r = Router(), Router()
 user_r.message.filter(F.chat.type == "private")
 admin_r.message.filter(F.chat.type == "private", F.from_user.id == ADMIN)
 admin_r.callback_query.filter(F.from_user.id == ADMIN)
 
+
 async def guard(handler, event, data):
-    uid = event.from_user.id
-    if one("SELECT banned FROM users WHERE id=?", uid):
+    if not event.from_user:
         return
+    uid = event.from_user.id
     if uid != ADMIN:
-        if time.time() - last.get(uid, 0) < 0.7:
-            if isinstance(event, CallbackQuery):
-                await event.answer("Не так быстро")
+        if one("SELECT banned FROM users WHERE id=?", uid):
             return
-        last[uid] = time.time()
+        if not fast.allow(uid) or not hourly.allow(uid):
+            if isinstance(event, CallbackQuery):
+                await event.answer("Не так быстро 🙂")
+            return
     return await handler(event, data)
+
+
+# ---------- экраны ----------
+
+BANNERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banners")
+file_ids = {}
+
+
+async def send(m, text, markup=None):
+    """Обычное сообщение; если премиум-эмодзи не прошли, шлём без них."""
+    try:
+        return await m.answer(text, reply_markup=markup)
+    except Exception:
+        if "<tg-emoji" not in text:
+            raise
+        return await m.answer(plain(text), reply_markup=markup)
+
+
+async def show(m, key, text, markup, edit=False):
+    """Экран с баннером. edit=True меняет текущее сообщение, не засоряя чат."""
+    path = os.path.join(BANNERS, key + ".jpg")
+    if not os.path.exists(path):
+        return await send(m, text, markup)
+    for caption in dict.fromkeys((text, plain(text))):
+        photo = file_ids.get(key) or FSInputFile(path)
+        try:
+            if edit and m.photo:
+                sent = await m.edit_media(InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML"),
+                                          reply_markup=markup)
+            else:
+                sent = await m.answer_photo(photo, caption=caption, reply_markup=markup)
+        except Exception as e:
+            if "not modified" in str(e):
+                return
+            logging.warning("Экран %s: %s", key, e)
+            continue
+        if getattr(sent, "photo", None):
+            file_ids[key] = sent.photo[-1].file_id
+        return
+
+
+def home_text(uid, hello=False):
+    balance, n = one("SELECT balance FROM users WHERE id=?", uid), done_count(uid)
+    title = f"{pe('party')} <b>Добро пожаловать в Bear Stars!</b>" if hello else f"{pe('bear')} <b>Bear Stars</b>"
+    return (f"{title}\n"
+            f"Выполняй простые задания и забирай звёзды Telegram\n\n"
+            f"{pe('money')} Баланс: <b>{st(balance)}</b>\n"
+            f"{pe('check')} Выполнено заданий: <b>{n}</b>\n\n"
+            f"<blockquote>{pe('fire')} Подписка = <b>+{st(TASK_REWARD)}</b> сразу\n"
+            f"{pe('gift')} Вывод подарками от <b>{st(MIN_WITHDRAW)}</b></blockquote>")
+
 
 @user_r.message(CommandStart())
 async def start(m: Message, command: CommandObject):
     uid = m.from_user.id
     if one("SELECT 1 FROM users WHERE id=?", uid):
         await sticker(m)
-        return await show(m, "home", "🐻 <b>Bear Stars</b>\nВыбирай:", main_menu())
-    fruits = ["🍎", "🍌", "🍇", "🍒"]
+        return await show(m, "home", home_text(uid), main_menu())
+    if len(captcha) > 5000:
+        captcha.clear()
+    fruits = ["🍎", "🍌", "🍇", "🍒", "🍋", "🥝"]
     right = random.choice(fruits)
-    captcha[uid] = (right, command.args or "")
-    await m.answer(f"Проверка: нажми {right}",
-                   reply_markup=kb([button(f, f"cap:{f}") for f in random.sample(fruits, 4)]))
+    captcha[uid] = (right, (command.args or "")[:32])
+    await send(m, f"{pe('shield')} <b>Быстрая проверка</b>\n\nНажми на {right}, чтобы войти в Bear Stars",
+               kb(*[[button(f, f"cap:{f}") for f in row]
+                    for row in (lambda s: (s[:3], s[3:]))(random.sample(fruits, 6))]))
+
 
 @user_r.callback_query(F.data.startswith("cap:"))
 async def solve(c: CallbackQuery):
-    saved = captcha.pop(c.from_user.id, None)
-    if not saved or c.data[4:] != saved[0]:
-        return await c.answer("Неверно. Напиши /start ещё раз.", show_alert=True)
-    register(c.from_user.id, c.from_user.full_name, saved[1])
+    answer = captcha.pop(c.from_user.id, None)
+    if not answer or c.data[4:] != answer[0]:
+        return await c.answer("Мимо! Напиши /start ещё раз.", show_alert=True)
+    register(c.from_user.id, c.from_user.full_name, answer[1])
+    await c.answer("Готово! 🎉")
     await sticker(c.message)
     await c.message.delete()
-    await show(c.message, "home", "🐻 <b>Добро пожаловать в Bear Stars!</b>\nВыбирай:", main_menu())
+    await show(c.message, "home", home_text(c.from_user.id, hello=True), main_menu())
 
-BANNERS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banners")
-file_ids = {}
 
-async def show(m, key, text, markup, edit=False):
-    """Экран с баннером. edit=True меняет текущее сообщение, не засоряя чат."""
-    path = os.path.join(BANNERS, key + ".jpg")
-    if not os.path.exists(path):
-        return await m.answer(text, reply_markup=markup)
-    photo = file_ids.get(key) or FSInputFile(path)
-    try:
-        if edit and m.photo:
-            sent = await m.edit_media(InputMediaPhoto(media=photo, caption=text, parse_mode="HTML"),
-                                      reply_markup=markup)
-        else:
-            sent = await m.answer_photo(photo, caption=text, reply_markup=markup)
-    except Exception as e:
-        return logging.warning("Экран %s: %s", key, e)
-    if getattr(sent, "photo", None):
-        file_ids[key] = sent.photo[-1].file_id
+def number(data, prefix):
+    """Число из callback_data. Данные кнопки может подделать кто угодно, поэтому проверяем."""
+    tail = data[len(prefix):]
+    return int(tail) if tail.isdigit() and len(tail) < 19 else None
 
-def bar(n, total):
-    n = min(n, total)
-    return "🟩" * n + "⬜" * (total - n) + f"  {n}/{total}"
-
-def styled(text, data, style):
-    return {"text": text, "callback_data": data, "style": style}
-
-BACK = kb([styled("⬅️ В меню", "home", "primary")])
 
 async def task_screen(m, uid, after=0):
     rows = [r for r in db.execute(
         "SELECT id,COALESCE(track_link,link),chat FROM camps WHERE active=1 AND chat NOT IN "
-        "(SELECT chat FROM tasks WHERE user=?) ORDER BY id", (uid,)).fetchall() if free_slots(r[0]) > 0]
+        "(SELECT chat FROM tasks WHERE user=? AND status!='cancel') ORDER BY id", (uid,)).fetchall()
+        if free_slots(r[0]) > 0]
     if not rows:
-        return await show(m, "tasks", "😴 <b>Заданий пока нет</b>\nЗагляни позже.", BACK, True)
+        return await show(m, "tasks", f"{pe('clock')} <b>Все задания выполнены</b>\n\n"
+                          f"Новые появятся совсем скоро — бот пришлёт уведомление.\n"
+                          f"А пока позови друзей: за каждого активного <b>+{st(REF_REWARD)}</b>",
+                          kb([button("⬅️ В меню", "home", "primary"), button("🤝 Позвать друзей", "ref", "success")]),
+                          True)
     cid, link, chat = next((r for r in rows if r[0] > after), rows[0])
+    left = len(rows)
     if chat.startswith("bot:"):
-        what = "Запусти <a href=\"{}\">бота</a> и пришли скриншот"
-        action = styled("📸 Отправить скрин", f"shot:{cid}", "success")
-        warn = "Скриншот проверяется вручную."
+        what = f"{pe('rocket')} Запусти <a href=\"{html.escape(link)}\">бота</a> и пришли скриншот сюда"
+        action = button("📸 Отправить скрин", f"shot:{cid}", "success")
+        warn = "Скриншот проверяет администратор, награда придёт после одобрения."
     else:
-        what = "Подпишись на <a href=\"{}\">канал</a> и нажми «Подтвердить»"
-        action = styled("✅ Подтвердить", f"chk:{cid}", "success")
-        warn = "Не отписывайся 3 дня, иначе награда не начислится."
-    text = (f"💬 {what.format(html.escape(link))}\n\n<b>Награда: +{stars(TASK_REWARD)}</b>\n\n"
-            f"<blockquote>⚠️ <b>Важно:</b> {warn}</blockquote>")
+        what = f"{pe('target')} Подпишись на <a href=\"{html.escape(link)}\">канал</a> и нажми «Проверить»"
+        action = button("✅ Проверить", f"chk:{cid}", "success")
+        warn = ("Награда приходит сразу. Не отписывайся — при выводе подписки проверяются снова."
+                if core.HOLD <= 0 else f"Не отписывайся {core.HOLD_DAYS:g} дн., иначе награда не начислится.")
+    text = (f"<b>Задание #{cid}</b> · доступно: {left}\n\n{what}\n\n"
+            f"{pe('star')} Награда: <b>+{st(TASK_REWARD)}</b>\n\n"
+            f"<blockquote>{pe('warn')} {warn}</blockquote>")
     await show(m, "tasks", text, kb(
-        [{"text": "🔗 Перейти", "url": link, "style": "success"}, action],
-        [styled("⬅️ В меню", "home", "primary"), styled("⏭ Пропустить", f"skip:{cid}", "primary")]), True)
+        [{"text": "🔗 Перейти", "url": link, "style": "primary"}, action],
+        [button("⬅️ В меню", "home"), button("⏭ Следующее", f"skip:{cid}")]), True)
+
 
 @user_r.callback_query(F.data.startswith("skip:"))
 async def skip(c: CallbackQuery):
     if not one("SELECT 1 FROM users WHERE id=?", c.from_user.id):
         return await c.answer("Сначала /start", show_alert=True)
     await c.answer()
-    await task_screen(c.message, c.from_user.id, int(c.data[5:]))
+    await task_screen(c.message, c.from_user.id, number(c.data, "skip:") or 0)
+
 
 @user_r.callback_query(F.data.in_({"home", "tasks", "me", "ref", "top", "out"}))
 async def menu(c: CallbackQuery, bot: Bot):
@@ -288,21 +323,41 @@ async def menu(c: CallbackQuery, bot: Bot):
     balance = one("SELECT balance FROM users WHERE id=?", uid)
     n, markup = done_count(uid), BACK
     if key == "home":
-        text = f"🐻 <b>Bear Stars</b>\n\nВыполняй задания и получай ⭐\n💰 Баланс: <b>{stars(balance)}</b>"
-        markup = main_menu()
+        text, markup = home_text(uid), main_menu()
     elif key == "me":
-        hold = one("SELECT COUNT(*) FROM tasks WHERE user=? AND status='hold'", uid)
-        text = (f"👤 <b>Профиль</b>\n\n💰 Баланс: <b>{stars(balance)}</b>\n"
-                f"⏳ Ожидает: {stars(hold * TASK_REWARD)}\n✅ Выполнено: {n}")
+        hold = one("SELECT COUNT(*) FROM tasks WHERE user=? AND status IN('hold','wait')", uid)
+        invited = one("SELECT COUNT(*) FROM users WHERE ref=?", uid)
+        paid_refs = one("SELECT ref_paid FROM users WHERE id=?", uid) or 0
+        out = one("SELECT COALESCE(SUM(amount),0) FROM outs WHERE user=? AND status='paid'", uid)
+        title, nxt = rank(n)
+        level = f"\n{bar(n, nxt)} до следующего звания" if nxt else ""
+        text = (f"{pe('crown')} <b>{html.escape(c.from_user.first_name or 'Профиль')}</b>\n"
+                f"Звание: <b>{title}</b>{level}\n\n"
+                f"{pe('money')} Баланс: <b>{st(balance)}</b>\n"
+                f"{pe('clock')} На проверке: {st(hold * TASK_REWARD)}\n"
+                f"{pe('check')} Выполнено заданий: <b>{n}</b>\n"
+                f"{pe('friends')} Друзей: <b>{invited}</b>, засчитано: <b>{paid_refs}</b>\n"
+                f"{pe('gift')} Выведено: <b>{st(out)}</b>")
+        markup = kb([button("🎯 К заданиям", "tasks", "success"), button("⬅️ В меню", "home")])
     elif key == "ref":
         if n < OPEN_REF:
-            text = f"🔒 <b>Ссылка откроется после {OPEN_REF} заданий</b>\n\n{bar(n, OPEN_REF)}"
+            text = (f"{pe('lock')} <b>Реферальная ссылка закрыта</b>\n\n"
+                    f"Выполни {OPEN_REF} заданий, чтобы её открыть:\n{bar(n, OPEN_REF)}")
+            markup = kb([button("🎯 К заданиям", "tasks", "success"), button("⬅️ В меню", "home")])
         else:
             me = await bot.me()
+            link = f"https://t.me/{me.username}?start={uid}"
             invited = one("SELECT COUNT(*) FROM users WHERE ref=?", uid) or 0
-            text = (f"🔗 <b>Приглашай друзей в Bear Stars</b>\n\n"
-                    f"Приглашено: <b>{invited}</b>\n\n"
-                    f"<code>https://t.me/{me.username}?start={uid}</code>")
+            paid_refs = one("SELECT ref_paid FROM users WHERE id=?", uid) or 0
+            text = (f"{pe('friends')} <b>Зови друзей — получай звёзды</b>\n\n"
+                    f"{pe('gift')} <b>+{st(REF_REWARD)}</b> за друга, который выполнит {REF_TASKS} задания\n\n"
+                    f"{pe('chart')} Приглашено: <b>{invited}</b> · засчитано: <b>{paid_refs}</b>\n"
+                    f"{pe('money')} Заработано на друзьях: <b>{st(paid_refs * REF_REWARD)}</b>\n\n"
+                    f"{pe('link')} Твоя ссылка:\n<code>{link}</code>")
+            share = "https://t.me/share/url?" + urlencode({"url": link, "text": "Зарабатываю звёзды Telegram в Bear Stars ⭐"})
+            markup = kb([{"text": "📋 Скопировать", "copy_text": {"text": link}, "style": "primary"},
+                         {"text": "📤 Поделиться", "url": share, "style": "success"}],
+                        [button("⬅️ В меню", "home")])
     elif key == "top":
         rows = db.execute(
             "SELECT u.name, COUNT(r.id) FROM users u "
@@ -310,19 +365,27 @@ async def menu(c: CallbackQuery, bot: Bot):
             "WHERE u.banned=0 GROUP BY u.id "
             "ORDER BY COUNT(r.id) DESC LIMIT 10"
         ).fetchall()
-        text = "🏆 <b>Топ приглашающих</b>\n\n" + ("\n".join(
-            f"{i}. {html.escape(name[:40])}: {k}" for i, (name, k) in enumerate(rows, 1)) or "Пока пусто.")
+        medals = ["🥇", "🥈", "🥉"] + [f"{i}." for i in range(4, 11)]
+        text = f"{pe('crown')} <b>Топ приглашающих</b>\n\n" + ("\n".join(
+            f"{medals[i]} {html.escape((name or 'Игрок')[:32])} — <b>{k}</b>" for i, (name, k) in enumerate(rows))
+            or "Пока пусто. Стань первым!")
     else:
         progress = bar(int(max(balance, 0) * 10 // MIN_WITHDRAW), 10).rsplit("  ", 1)[0]
-        text = (f"💸 <b>Вывод от {stars(MIN_WITHDRAW)}</b>\n\n💰 Баланс: <b>{stars(balance)}</b>\n{progress}")
+        text = (f"{pe('gift')} <b>Вывод звёзд подарками</b>\n\n"
+                f"{pe('money')} Баланс: <b>{st(balance)}</b>\n{progress}\n\n"
+                f"<blockquote>Минимум {st(MIN_WITHDRAW)} · нужен username в Telegram\n"
+                f"Весь баланс — от 1000 ⭐ · одна заявка за раз</blockquote>")
         markup = kb(
-            [button("25 ⭐", "withdraw:2500"), button("50 ⭐", "withdraw:5000")],
-            [button("100 ⭐", "withdraw:10000"), button("250 ⭐", "withdraw:25000")],
-            [button("500 ⭐", "withdraw:50000"), button("750 ⭐", "withdraw:75000")],
-            [button("1000+ ⭐ (весь баланс)", "withdraw:100000")],
+            [button("25 ⭐", "withdraw:2500"), button("50 ⭐", "withdraw:5000"), button("100 ⭐", "withdraw:10000")],
+            [button("250 ⭐", "withdraw:25000"), button("500 ⭐", "withdraw:50000"), button("750 ⭐", "withdraw:75000")],
+            [button("💎 Весь баланс (от 1000 ⭐)", "withdraw:all", "success")],
             [button("⬅️ В меню", "home")]
         )
     await show(c.message, key, text, markup, True)
+
+
+busy = set()                    # кто прямо сейчас оформляет вывод
+
 
 @user_r.callback_query(F.data.startswith("withdraw:"))
 async def withdraw(c: CallbackQuery, bot: Bot):
@@ -330,87 +393,116 @@ async def withdraw(c: CallbackQuery, bot: Bot):
     if not one("SELECT 1 FROM users WHERE id=?", uid):
         return await c.answer("Сначала /start", show_alert=True)
     if not c.from_user.username:
-        return await c.answer("Поставь username в настройках Telegram.", show_alert=True)
+        return await c.answer("Поставь username в настройках Telegram, чтобы мы могли отправить подарок.",
+                              show_alert=True)
+    raw = c.data.split(":", 1)[1]
+    amount = "all" if raw in ("all", "100000") else number(raw, "")
+    if uid in busy:
+        return await c.answer("Заявка уже оформляется")
+    busy.add(uid)
+    try:
+        requested, broken = await core.request_out(bot, db, uid, amount)
+    except Refused as e:
+        return await c.answer(str(e)[:190], show_alert=True)
+    finally:
+        busy.discard(uid)
+    await c.answer("🎉 Заявка создана!", show_alert=True)
+    await show(c.message, "out", f"{pe('party')} <b>Заявка создана!</b>\n\n"
+                                 f"{pe('gift')} Сумма: <b>{st(requested)}</b>\n"
+                                 f"{pe('clock')} Подарок придёт вручную, обычно в течение суток.\n"
+                                 f"Бот сразу напишет, когда он будет отправлен.", BACK, True)
+    note = f"\nПроверь вручную подписки: {', '.join(broken)}" if broken else ""
+    await bot.send_message(ADMIN, f"💸 Новая заявка на вывод: {stars(requested)}\n"
+                                  f"Пользователь: @{c.from_user.username}\nID: {uid}{html.escape(note)}\n/outs")
 
-    amount = int(c.data.split(":")[1])
-    text, requested = await request_out(bot, uid, amount)
-    await c.answer(text[:190], show_alert=True)
-
-    if requested:
-        await show(
-            c.message, "out",
-            f"Заявка создана!\n\nСумма: {stars(requested)}\nПодарок отправят вручную.",
-            BACK, True
-        )
-        await bot.send_message(
-            ADMIN,
-            f"Новая заявка на вывод: {stars(requested)}\n"
-            f"Пользователь: @{c.from_user.username}\nID: {uid}\n/outs"
-        )
 
 @user_r.callback_query(F.data.startswith("chk:"))
 async def check(c: CallbackQuery, bot: Bot):
-    uid, cid = c.from_user.id, int(c.data[4:])
+    uid, cid = c.from_user.id, number(c.data, "chk:")
     chat = one("SELECT chat FROM camps WHERE id=? AND active=1", cid)
-    if not chat or not one("SELECT 1 FROM users WHERE id=?", uid):
+    if not chat or chat.startswith("bot:") or not one("SELECT 1 FROM users WHERE id=?", uid):
         return await c.answer("Задание недоступно")
-    if not await subscribed(bot, chat, uid):
-        return await c.answer("Подписка не найдена", show_alert=True)
-    if free_slots(cid) <= 0:
-        return await c.answer("Места закончились", show_alert=True)
-    cur = db.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,'hold',?)", (uid, cid, chat, int(time.time())))
-    if cur.rowcount:
-        confirm(uid, chat)
-    await c.answer("Засчитано! Награда начислена на баланс." if cur.rowcount else "Уже засчитано", show_alert=True)
+    state = await core.subscription(bot, chat, uid)
+    if state != "yes":
+        return await c.answer("Подписка не найдена. Подпишись и нажми ещё раз." if state == "no" else
+                              "Сейчас не получается проверить. Попробуй через минуту.", show_alert=True)
+    try:
+        core.take_task(db, uid, cid, "hold")
+    except Refused as e:
+        return await c.answer(str(e), show_alert=True)
+    await c.answer(f"🎉 Засчитано! +{stars(TASK_REWARD)} на балансе" if core.HOLD <= 0 else
+                   f"Засчитано! Награда придёт через {core.HOLD_DAYS:g} дн.", show_alert=True)
     await task_screen(c.message, uid, cid)
+
 
 @user_r.callback_query(F.data.startswith("shot:"))
 async def ask_shot(c: CallbackQuery):
-    shots[c.from_user.id] = int(c.data[5:])
+    shots[c.from_user.id] = number(c.data, "shot:")
     await c.answer()
-    await c.message.answer("Пришли скриншот одним фото.")
+    await send(c.message, "📸 Пришли скриншот одним фото — администратор проверит его и начислит награду.")
+
 
 @user_r.message(F.photo)
 async def got_shot(m: Message, bot: Bot):
     uid = m.from_user.id
     cid = shots.pop(uid, None)
     chat = one("SELECT chat FROM camps WHERE id=? AND active=1", cid)
-    if not chat or not chat.startswith("bot:") or free_slots(cid) <= 0 \
-            or not one("SELECT 1 FROM users WHERE id=?", uid):
-        return await m.answer("Задание недоступно.")
-    if not db.execute("INSERT OR IGNORE INTO tasks VALUES(?,?,?,'wait',?)",
-                      (uid, cid, chat, int(time.time()))).rowcount:
-        return await m.answer("Уже отправлено.")
+    if not chat or not chat.startswith("bot:"):
+        return await m.answer("Задание недоступно. Открой его заново в разделе «Задания».")
+    try:
+        core.take_task(db, uid, cid, "wait")
+    except Refused as e:
+        return await m.answer(f"{e}.")
     await bot.send_photo(ADMIN, m.photo[-1].file_id, caption=f"Задание {cid}, игрок {uid}",
-                         reply_markup=kb([button("✅ Принять", f"ok:{uid}:{cid}"),
-                                          button("❌ Отклонить", f"bad:{uid}:{cid}")]))
-    await m.answer("Отправлено на проверку.")
+                         reply_markup=kb([button("✅ Принять", f"ok:{uid}:{cid}", "success"),
+                                          button("❌ Отклонить", f"bad:{uid}:{cid}", "danger")]))
+    await send(m, f"{pe('clock')} Скриншот отправлен на проверку. Бот напишет, когда его проверят.", BACK)
+
 
 @user_r.message(Command("promo"))
 async def promo(m: Message, command: CommandObject):
-    uid, code = m.from_user.id, (command.args or "").strip().upper()
-    amount = one("SELECT amount FROM promos WHERE code=? AND uses>0", code)
-    if not amount or done_count(uid) < 1:
-        return await m.answer("Код недоступен (нужно хотя бы 1 выполненное задание).")
-    if not db.execute("INSERT OR IGNORE INTO used VALUES(?,?)", (code, uid)).rowcount:
-        return await m.answer("Ты уже использовал этот код.")
-    db.execute("UPDATE promos SET uses=uses-1 WHERE code=?", (code,))
-    db.execute("UPDATE users SET balance=balance+? WHERE id=?", (amount, uid))
-    await m.answer(f"+{stars(amount)}")
+    uid, code = m.from_user.id, (command.args or "").strip().upper()[:40]
+    if not code:
+        return await send(m, f"{pe('gift')} Напиши код после команды, например:\n<code>/promo BEAR2027</code>")
+    try:
+        amount = core.redeem(db, uid, code)
+    except Refused as e:
+        return await m.answer(f"{e}.")
+    await send(m, f"{pe('party')} Промокод активирован: <b>+{st(amount)}</b>")
+
+
+# ---------- админка ----------
 
 HELP = """Админ-панель. Ещё команды:
 /ban ID, /unban ID
 /newpromo КОД сумма количество
 /delpromo КОД
 /send текст
-/backup"""
+/backup
+/log — последние действия админа"""
 
-PANEL = kb([button("➕ Добавить задание", "adm:add")], [button("📋 Задания", "adm:camps")],
+PANEL = kb([button("➕ Добавить задание", "adm:add", "success")], [button("📋 Задания", "adm:camps")],
            [button("💸 Заявки", "adm:outs"), button("📊 Статистика", "adm:stats")],
-           [button("🎨 Оформление", "adm:look")])
+           [button("🎨 Оформление", "adm:look", "primary")])
 KINDS = {"channel": "канал", "chat": "чат", "bot": "бот"}
+sending = set()
 
-@admin_r.message(Command("admin", "camps", "outs", "stats", "ban", "unban", "newpromo", "delpromo", "send", "backup"))
+
+def report():
+    day = int(time.time()) - 86400
+    return (f"📊 Bear Stars за сутки\n\n"
+            f"Новых игроков: {one('SELECT COUNT(*) FROM users WHERE joined>?', day)}\n"
+            f"Всего игроков: {one('SELECT COUNT(*) FROM users')}\n"
+            f"Заданий выполнено: {one('SELECT COUNT(*) FROM tasks WHERE status=? AND ts>?', 'done', day)}\n"
+            f"Друзей засчитано: {one('SELECT COUNT(*) FROM ref_log WHERE ts>?', day)}\n"
+            f"Новых заявок: {one('SELECT COUNT(*) FROM outs WHERE ts>?', day)}\n"
+            f"Ждут выплаты: {stars(one('SELECT COALESCE(SUM(amount),0) FROM outs WHERE status=?', 'wait'))}\n"
+            f"Долг на балансах: {stars(one('SELECT COALESCE(SUM(balance),0) FROM users'))}\n"
+            f"Твоя прибыль: {stars(profit())}")
+
+
+@admin_r.message(Command("admin", "camps", "outs", "stats", "ban", "unban", "newpromo",
+                         "delpromo", "send", "backup", "log"))
 async def admin(m: Message, command: CommandObject, bot: Bot):
     cmd, args = command.command, (command.args or "").split()
     if cmd == "admin":
@@ -421,53 +513,69 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
             rows = db.execute("SELECT id,link FROM camps WHERE active=1").fetchall()
             for i, link in rows:
                 await m.answer(f"Задание {i}: {link}\nСвободно мест: {free_slots(i)}", parse_mode=None,
-                               reply_markup=kb([button("🗑 Убрать", f"stop:{i}")]))
+                               reply_markup=kb([button("🗑 Убрать", f"stop:{i}", "danger")]))
             text = f"Активных заданий: {len(rows)}"
         elif cmd == "outs":
-            rows = db.execute("SELECT o.id,o.user,o.amount,u.name,u.ref_paid FROM outs o "
-                              "JOIN users u ON u.id=o.user WHERE status='wait' LIMIT 10").fetchall()
-            for oid, uid, amount, name, refs in rows:
-                chat = await bot.get_chat(uid)
+            rows = db.execute("SELECT o.id,o.user,o.amount,u.name FROM outs o "
+                              "JOIN users u ON u.id=o.user WHERE status='wait' ORDER BY o.id LIMIT 10").fetchall()
+            for oid, uid, amount, name in rows:
+                try:
+                    username = (await bot.get_chat(uid)).username or "нет"
+                except Exception:
+                    username = "недоступен"
+                friends = one("SELECT COUNT(*) FROM users WHERE ref=?", uid)
                 await m.answer(
-                    f"#{oid} {html.escape(name)} @{chat.username} (ID {uid})\n{stars(amount)}, "
-                    f"заданий {done_count(uid)}, друзей {refs}\nСначала отправь подарок, потом жми «Выплатил».",
-                    reply_markup=kb([button("✅ Выплатил", f"pay:{oid}"), button("❌ Отклонить", f"no:{oid}")]))
+                    f"#{oid} {html.escape(name or 'Без имени')} @{html.escape(username)} (ID {uid})\n{stars(amount)}, "
+                    f"заданий {done_count(uid)}, друзей {friends}\nСначала отправь подарок, потом жми «Выплатил».",
+                    reply_markup=kb([button("✅ Выплатил", f"pay:{oid}", "success"),
+                                     button("❌ Отклонить", f"no:{oid}", "danger")]))
             text = f"Заявок: {len(rows)}"
         elif cmd == "stats":
-            text = (f"Игроков: {one('SELECT COUNT(*) FROM users')}\n"
-                    f"Долг на балансах: {stars(one('SELECT COALESCE(SUM(balance),0) FROM users'))}\n"
-                    f"В заявках: {stars(one('SELECT COALESCE(SUM(amount),0) FROM outs WHERE status=?', 'wait'))}\n"
-                    f"Выплачено: {stars(one('SELECT COALESCE(SUM(amount),0) FROM outs WHERE status=?', 'paid'))}\n"
-                    f"Твоя прибыль: {stars(profit())}")
+            text = report()
         elif cmd in ("ban", "unban"):
-            db.execute("UPDATE users SET banned=? WHERE id=?", (int(cmd == "ban"), int(args[0])))
-            text = "Готово."
+            uid = int(args[0])
+            if uid == ADMIN:
+                return await m.answer("Себя заблокировать нельзя.")
+            with core.tx(db):
+                cur = db.execute("UPDATE users SET banned=? WHERE id=?", (int(cmd == "ban"), uid))
+                core.audit(db, "bot", cmd, user=uid)
+            text = "Готово." if cur.rowcount else "Такого игрока нет."
         elif cmd == "newpromo":
             code, amount, uses = args[0].strip().upper(), round(float(args[1]) * 100), int(args[2])
-            if amount <= 0 or uses <= 0:
-                return await m.answer("Сумма и количество использований должны быть больше нуля.")
-            db.execute("INSERT INTO promos VALUES(?,?,?)", (code, amount, uses))
+            try:
+                core.create_promo(db, code, amount, uses, "bot")
+            except Refused as e:
+                return await m.answer(f"{e}.")
             text = "Код создан."
         elif cmd == "delpromo":
             if not args:
                 return await m.answer("Использование: /delpromo КОД")
             code = args[0].strip().upper()
-            cur = db.execute("DELETE FROM promos WHERE code=?", (code,))
+            with core.tx(db):
+                cur = db.execute("DELETE FROM promos WHERE code=?", (code,))
+                core.audit(db, "bot", "promo_delete", code=code)
             text = "Промокод удалён." if cur.rowcount else "Такого промокода нет."
         elif cmd == "send":
-            msg, sent = html.escape(command.args or ""), 0
+            msg = html.escape(command.args or "")
             if not msg:
                 raise ValueError
-            for (uid,) in db.execute("SELECT id FROM users WHERE banned=0").fetchall():
-                try:
-                    await bot.send_message(uid, msg)
-                    sent += 1
-                except Exception:
-                    pass
-                await asyncio.sleep(0.1)
-            text = f"Отправлено: {sent}"
+            if sending:
+                return await m.answer("Рассылка уже идёт.")
+            sending.add(1)
+            core.audit(db, "bot", "broadcast")
+            try:
+                sent, failed = await core.broadcast(db, lambda uid: bot.send_message(uid, msg))
+            finally:
+                sending.clear()
+            text = f"Отправлено: {sent}, не доставлено: {failed}"
         elif cmd == "backup":
-            return await m.answer_document(FSInputFile(os.getenv("DB", "bot.db")))
+            core.audit(db, "bot", "backup")
+            data = await asyncio.to_thread(core.snapshot)
+            return await m.answer_document(BufferedInputFile(data, "bear-stars-backup.sqlite3"))
+        elif cmd == "log":
+            rows = db.execute("SELECT ts,source,action,detail FROM admin_log ORDER BY id DESC LIMIT 20").fetchall()
+            text = "\n".join(f"{time.strftime('%d.%m %H:%M', time.localtime(ts))} [{src}] {act} {det}"
+                             for ts, src, act, det in rows) or "Журнал пуст."
         else:
             return await m.answer(HELP, parse_mode=None, reply_markup=PANEL)
     except Exception as e:
@@ -475,20 +583,31 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
         text = HELP
     await m.answer(text, parse_mode=None)
 
+
 @admin_r.callback_query(F.data.startswith("adm:"))
 async def panel(c: CallbackQuery, bot: Bot):
     await c.answer()
     wizard.clear()
     editing.clear()
     if c.data == "adm:look":
-        names = {**SLOTS, "sticker": "🐻 Стикер приветствия"}
+        names = {**{k: "Кнопка: " + v for k, v in SLOTS.items()}, "sticker": "🐻 Стикер приветствия"}
         return await c.message.answer("Что меняем?", reply_markup=kb(
             *[[button(v, f"look:{k}")] for k, v in names.items()],
-            [button("♻️ Сбросить всё", "look:reset")]))
+            [button("✨ Эмодзи в текстах", "adm:emoji", "primary")],
+            [button("♻️ Сбросить всё", "look:reset", "danger")]))
+    if c.data == "adm:emoji":
+        rows = [[button(f"{E[k]} {E_NAMES[k]}{' ✓' if saved('e_' + k) else ''}", f"look:e_{k}")
+                 for k in list(E)[i:i + 2]] for i in range(0, len(E), 2)]
+        return await c.message.answer(
+            "Выбери значок и пришли вместо него премиум-эмодзи. ✓ — уже заменён.\n"
+            "Работает, пока у владельца бота есть Telegram Premium; иначе бот сам покажет обычные эмодзи.",
+            reply_markup=kb(*rows))
     if c.data == "adm:add":
         return await c.message.answer("Что добавить?", reply_markup=kb(
             [button(v.title(), f"new:{k}") for k, v in KINDS.items()]))
-    await admin(c.message, CommandObject(command=c.data[4:]), bot)
+    if c.data[4:] in ("camps", "outs", "stats"):
+        await admin(c.message, CommandObject(command=c.data[4:]), bot)
+
 
 @admin_r.callback_query(F.data.startswith("look:"))
 async def choose_look(c: CallbackQuery):
@@ -498,9 +617,12 @@ async def choose_look(c: CallbackQuery):
     if key == "reset":
         db.execute("DELETE FROM look WHERE k NOT LIKE 'support_contact_%'")
         return await c.message.answer("Сброшено.", reply_markup=PANEL)
+    if key not in SLOTS and key != "sticker" and key[2:] not in E:
+        return
     editing[ADMIN] = key
     await c.message.answer("Пришли стикер." if key == "sticker" else
                            "Пришли один премиум-эмодзи (не стикер).")
+
 
 @admin_r.message(lambda m: ADMIN in editing and not (m.text or "").startswith("/"))
 async def set_look(m: Message):
@@ -511,23 +633,29 @@ async def set_look(m: Message):
         value = next((e.custom_emoji_id for e in m.entities or [] if e.type == "custom_emoji"), None)
     if not value:
         return await m.answer("Это не то. Пришли ещё раз или нажми /admin.")
-    if key != "sticker":
-        try:                        # проверяем, разрешает ли Telegram такую кнопку
+    try:                            # проверяем, разрешает ли Telegram такой эмодзи
+        if key.startswith("e_"):
+            await m.answer(f'Так будет выглядеть: <tg-emoji emoji-id="{html.escape(value)}">{E[key[2:]]}</tg-emoji>')
+        elif key != "sticker":
             await m.answer("Так будет выглядеть:", reply_markup=kb(
                 [{"text": "Пример", "callback_data": "x", "icon_custom_emoji_id": value}]))
-        except Exception:
-            return await m.answer("Telegram не разрешил. Нужен Premium у владельца бота.")
+    except Exception:
+        return await m.answer("Telegram не разрешил. Нужен Premium у владельца бота.")
     db.execute("INSERT OR REPLACE INTO look VALUES(?,?)", (key, value))
     editing.clear()
     await m.answer("Сохранено.", reply_markup=PANEL)
 
+
 @admin_r.callback_query(F.data.startswith("new:"))
 async def new_task(c: CallbackQuery):
     kind = c.data[4:]
+    if kind not in KINDS:
+        return await c.answer()
     wizard[ADMIN] = {"kind": kind}
     await c.answer()
     await c.message.answer(f"Пришли ссылку на {KINDS[kind]} (https://t.me/...).\n"
                            "Для приватного канала или чата: ссылка и ID через пробел.")
+
 
 @admin_r.message(F.text, ~F.text.startswith("/"), lambda m: ADMIN in wizard)
 async def steps(m: Message, bot: Bot):
@@ -535,73 +663,74 @@ async def steps(m: Message, bot: Bot):
     try:
         if "link" not in w:
             link, *cid = m.text.split()
-            assert link.startswith("https://t.me/")
-            name = link[13:].split("?")[0].strip("/")
-            if w["kind"] == "bot":
-                chat = "bot:" + name.lower()
-            else:
-                chat = cid[0] if cid else "@" + name
-                me = await bot.get_chat_member(chat, bot.id)
-                if me.status != "administrator":
-                    return await m.answer("Сделай бота админом и пришли ссылку снова.")
+            try:
+                chat = await core.resolve_chat(bot, w["kind"], link, cid[0] if cid else "")
+            except Refused as e:
+                return await m.answer(f"{e} и пришли ссылку снова.")
             w.update(link=link, chat=chat)
             return await m.answer(f"Сколько спонсор платит за 1 человека, ⭐? Минимум {MIN_PRICE / 100:g}.")
         if "price" not in w:
             price = round(float(m.text.replace(",", ".")) * 100)
-            assert MIN_PRICE <= price <= 1_000_000
+            assert MIN_PRICE <= price <= core.MAX_PRICE
             w["price"] = price
             return await m.answer("Сколько людей спонсор уже ОПЛАТИЛ?")
         slots = int(m.text)
-        assert 0 < slots <= 100_000
+        assert 0 < slots <= core.MAX_SLOTS
     except Exception:
         return await m.answer("Не получилось, проверь и пришли ещё раз. Отмена: /admin")
-    track_link = None
-    if not w["chat"].startswith("bot:"):
-        try:
-            invite = await bot.create_chat_invite_link(
-                chat_id=w["chat"], name="Bear Stars"
-            )
-            track_link = invite.invite_link
-        except Exception:
-            logging.exception("Не удалось создать ссылку кампании")
-            return await m.answer(
-                "Не удалось создать отслеживаемую ссылку. "
-                "Проверь права бота: ему нужно разрешение приглашать пользователей."
-            )
-    cur = db.execute(
-        "INSERT INTO camps(chat,link,track_link,price,slots) VALUES(?,?,?,?,?)",
-        (w["chat"], w["link"], track_link, w["price"], slots)
-    )
+    try:
+        cid = await core.create_camp(bot, db, w["link"], w["chat"], w["price"], slots, "bot")
+    except Refused as e:
+        return await m.answer(f"{e}.")
     wizard.clear()
-    await m.answer(f"Задание {cur.lastrowid} добавлено. Предоплата: {stars(w['price'] * slots)}.",
-                   reply_markup=kb([button("📣 Оповестить игроков", "notify")],
+    await m.answer(f"Задание {cid} добавлено. Предоплата: {stars(w['price'] * slots)}.",
+                   reply_markup=kb([button("📣 Оповестить игроков", "notify", "success")],
                                    [button("➕ Ещё задание", "adm:add")]))
+
 
 @admin_r.callback_query(F.data == "notify")
 async def notify(c: CallbackQuery, bot: Bot):
     await c.message.edit_reply_markup()
+    if sending:
+        return await c.answer("Рассылка уже идёт", show_alert=True)
     await c.answer("Отправляю")
+    sending.add(1)
     path = os.path.join(BANNERS, "tasks.jpg")
-    markup = kb([{"text": "📝 Перейти к заданиям", "callback_data": "tasks", "style": "primary"}])
-    text, photo, sent = "🔄 <b>Задания обновились!</b>\n\nВыполняй и забирай звёздочки ⭐", None, 0
-    for (uid,) in db.execute("SELECT id FROM users WHERE banned=0").fetchall():
+    markup = kb([button("🎯 Смотреть задания", "tasks", "success")])
+    text = (f"{pe('fire')} <b>Новые задания уже здесь!</b>\n\n"
+            f"Забирай <b>+{st(TASK_REWARD)}</b> за каждое — награда приходит сразу {pe('rocket')}")
+    photo = {}
+
+    async def deliver(uid, caption):
+        if os.path.exists(path):
+            msg = await bot.send_photo(uid, photo.get("id") or FSInputFile(path), caption=caption, reply_markup=markup)
+            photo["id"] = msg.photo[-1].file_id
+        else:
+            await bot.send_message(uid, caption, reply_markup=markup)
+
+    async def one_user(uid):
         try:
-            if os.path.exists(path):
-                msg = await bot.send_photo(uid, photo or FSInputFile(path), caption=text, reply_markup=markup)
-                photo = msg.photo[-1].file_id
-            else:
-                await bot.send_message(uid, text, reply_markup=markup)
-            sent += 1
-        except Exception:
-            pass
-        await asyncio.sleep(0.1)
+            await deliver(uid, text)
+        except Exception as e:
+            if "<tg-emoji" not in text or "retry" in type(e).__name__.lower():
+                raise
+            await deliver(uid, plain(text))
+    try:
+        sent, _ = await core.broadcast(db, one_user)
+    finally:
+        sending.clear()
     await c.message.answer(f"Оповещено: {sent}")
+
 
 @admin_r.callback_query(F.data.startswith("stop:"))
 async def stop_task(c: CallbackQuery):
-    db.execute("UPDATE camps SET active=0 WHERE id=?", (int(c.data[5:]),))
+    cid = number(c.data, "stop:")
+    with core.tx(db):
+        db.execute("UPDATE camps SET active=0 WHERE id=?", (cid,))
+        core.audit(db, "bot", "camp_stop", id=cid)
     await c.message.edit_reply_markup()
     await c.answer("Убрано")
+
 
 @admin_r.callback_query(F.data.startswith(("ok:", "bad:")))
 async def review(c: CallbackQuery, bot: Bot):
@@ -611,33 +740,35 @@ async def review(c: CallbackQuery, bot: Bot):
     if not chat:
         return await c.answer("Уже обработано")
     if action == "ok":
-        db.execute("UPDATE tasks SET status='hold' WHERE user=? AND chat=?", (uid, chat))
-        confirm(uid, chat)
+        done = core.confirm(db, uid, chat, old="wait")
     else:
-        db.execute("DELETE FROM tasks WHERE user=? AND chat=?", (uid, chat))
+        done = db.execute("DELETE FROM tasks WHERE user=? AND chat=? AND status='wait'", (uid, chat)).rowcount
     await c.message.edit_reply_markup()
+    if not done:
+        return await c.answer("Уже обработано")
     await c.answer("Готово")
     try:
-        await bot.send_message(uid, "Задание принято!" if action == "ok" else "Скриншот отклонён.")
+        await bot.send_message(uid, f"✅ Задание принято! +{stars(TASK_REWARD)} на балансе" if action == "ok"
+                               else "❌ Скриншот отклонён. Проверь, что задание выполнено, и попробуй снова.")
     except Exception:
         pass
+
 
 @admin_r.callback_query(F.data.startswith(("pay:", "no:")))
 async def decide(c: CallbackQuery, bot: Bot):
     action, oid = c.data.split(":")
-    row = db.execute("SELECT user,amount FROM outs WHERE id=? AND status='wait'", (int(oid),)).fetchone()
-    if not row:
+    try:
+        uid, amount = core.decide_out(db, int(oid), action == "pay", "bot")
+    except Refused:
         return await c.answer("Уже обработано")
-    uid, amount = row
-    db.execute("UPDATE outs SET status=? WHERE id=?", ("paid" if action == "pay" else "no", int(oid)))
-    if action == "no":
-        db.execute("UPDATE users SET balance=balance+? WHERE id=?", (amount, uid))
     await c.message.edit_reply_markup()
     await c.answer("Готово")
     try:
-        await bot.send_message(uid, "Подарок отправлен!" if action == "pay" else "Заявка отклонена, звёзды возвращены.")
+        await bot.send_message(uid, f"🎁 Подарок на {stars(amount)} отправлен! Спасибо, что ты с Bear Stars 🐻"
+                               if action == "pay" else f"Заявка отклонена, {stars(amount)} вернулись на баланс.")
     except Exception:
         pass
+
 
 async def track_join(event: ChatMemberUpdated, bot: Bot):
     old = event.old_chat_member
@@ -657,10 +788,10 @@ async def track_join(event: ChatMemberUpdated, bot: Bot):
     if not link:
         return
 
-    chat = "@" + event.chat.username if event.chat.username else str(event.chat.id)
+    chat = "@" + event.chat.username.lower() if event.chat.username else str(event.chat.id)
     row = db.execute(
-        "SELECT id FROM camps WHERE chat=? AND track_link=? AND active=1",
-        (chat, link)
+        "SELECT id FROM camps WHERE chat IN (?,?) AND track_link=? AND active=1",
+        (chat, str(event.chat.id), link)
     ).fetchone()
     if not row:
         return
@@ -677,11 +808,11 @@ async def track_join(event: ChatMemberUpdated, bot: Bot):
 
     username = "@" + user.username if user.username else "не указан"
     message = (
-        "Новое вступление по Bear Stars\\n\\n"
-        f"Кампания: #{camp_id}\\n"
-        f"Пользователь: {html.escape(username)}\\n"
-        f"Имя: {html.escape(user.first_name or 'не указано')}\\n"
-        f"Telegram ID: <code>{user.id}</code>\\n"
+        "Новое вступление по Bear Stars\n\n"
+        f"Кампания: #{camp_id}\n"
+        f"Пользователь: {html.escape(username)}\n"
+        f"Имя: {html.escape(user.first_name or 'не указано')}\n"
+        f"Telegram ID: <code>{user.id}</code>\n"
         f"Время: {time.strftime('%d.%m.%Y %H:%M:%S')}"
     )
     try:
@@ -690,13 +821,53 @@ async def track_join(event: ChatMemberUpdated, bot: Bot):
         logging.exception("Не удалось отправить уведомление админу")
 
 
-async def worker(bot):
-    while True:
+# ---------- фоновые задачи ----------
+
+async def send_notices(bot):
+    """Доставляет сообщения из таблицы notices (их пишут и бот, и веб-API)."""
+    for nid, uid, text in db.execute("SELECT id,user,text FROM notices ORDER BY id LIMIT 30").fetchall():
+        db.execute("DELETE FROM notices WHERE id=?", (nid,))
         try:
-            await check_holds(bot)
-        except Exception:
-            logging.exception("worker")
-        await asyncio.sleep(600)
+            await bot.send_message(uid, html.escape(text))
+        except Exception as e:
+            logging.info("Уведомление %s не доставлено: %s", uid, type(e).__name__)
+        await asyncio.sleep(0.05)
+
+
+async def daily(bot):
+    """Раз в сутки в REPORT_HOUR: отчёт и свежая копия базы админу."""
+    today = time.strftime("%Y-%m-%d")
+    if time.localtime().tm_hour < REPORT_HOUR or saved("last_daily") == today:
+        return
+    db.execute("INSERT OR REPLACE INTO look VALUES('last_daily',?)", (today,))
+    await bot.send_message(ADMIN, report(), parse_mode=None)
+    data = await asyncio.to_thread(core.snapshot)
+    await bot.send_document(ADMIN, BufferedInputFile(data, f"bear-stars-{today}.sqlite3"),
+                            caption="Ежедневная копия базы")
+
+
+async def worker(bot):
+    tick = 0
+    while True:
+        for job in (send_notices, daily) + ((check_holds,) if tick % 60 == 0 else ()):
+            try:
+                await job(bot)
+            except Exception:
+                logging.exception("worker %s", job.__name__)
+        tick += 1
+        await asyncio.sleep(10)
+
+
+async def setup(bot):
+    """Кнопка Mini App рядом с полем ввода и список команд."""
+    try:
+        if WEB_APP:
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Bear Stars", web_app=WebAppInfo(url=WEB_APP)))
+        await bot.set_my_commands([BotCommand(command="start", description="Главное меню"),
+                                   BotCommand(command="promo", description="Активировать промокод")])
+    except Exception as e:
+        logging.warning("Не удалось настроить меню: %s", e)
+
 
 async def main():
     from aiogram.client.default import DefaultBotProperties
@@ -710,10 +881,13 @@ async def main():
         r.callback_query.middleware(guard)
         dp.include_router(r)
     dp.chat_member.register(track_join)
+    await setup(bot)
     task = asyncio.create_task(worker(bot))
-    await dp.start_polling(
-        bot, allowed_updates=["message", "callback_query", "chat_member"]
-    )
+    try:
+        await dp.start_polling(bot, allowed_updates=["message", "callback_query", "chat_member"])
+    finally:
+        task.cancel()
+
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -20,36 +20,108 @@ const store = {
 };
 const haptic = type => tg?.HapticFeedback?.notificationOccurred?.(type);
 
+const apiUrl = path => (window.BEAR_STARS_API || '') + path;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const OFFLINE = 'Нет связи с сервером. Проверь интернет и попробуй ещё раз.';
+
+function net(text) {
+  const el = $('#net');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('show', !!text);
+}
+
+// Адрес туннеля меняется при перезапуске сервера. Перечитываем config.js мимо кэша.
+let configAt = 0;
+async function refreshConfig() {
+  if (Date.now() - configAt < 5000) return false;
+  configAt = Date.now();
+  try {
+    const text = await (await fetch('config.js?t=' + Date.now(), { cache: 'no-store' })).text();
+    const url = (text.match(/BEAR_STARS_API\s*=\s*["']([^"']+)["']/) || [])[1];
+    if (url && url !== window.BEAR_STARS_API) { window.BEAR_STARS_API = url; return true; }
+  } catch {}
+  return false;
+}
+
+async function request(path, body) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    return await fetch(apiUrl(path), {
+      method: body ? 'POST' : 'GET',
+      headers: { 'X-Telegram-Init-Data': tg.initData, ...(body && { 'Content-Type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+      cache: 'no-store',
+      signal: ctrl.signal
+    });
+  } finally { clearTimeout(timer); }
+}
+
+// Ответы туннеля Cloudflare, когда сервер на телефоне недоступен или перегружен
+const TEMPORARY = [502, 503, 504, 520, 521, 522, 523, 524, 530];
+
 async function api(path, body) {
   if (!tg?.initData) throw new Error('Открой приложение через Telegram-бота.');
-  const res = await fetch((window.BEAR_STARS_API || '') + path, {
-    method: body ? 'POST' : 'GET',
-    headers: { 'X-Telegram-Init-Data': tg.initData, ...(body && { 'Content-Type': 'application/json' }) },
-    body: body && JSON.stringify(body)
-  });
+  // GET безопасно повторять (3 попытки). POST не повторяем, кроме случая,
+  // когда сменился адрес сервера: тогда запрос точно не дошёл.
+  const tries = body ? 1 : 3;
+  let res = null, lastError = null, changed = 0;
+  for (let i = 0; i < tries; i++) {
+    try {
+      res = await request(path, body);
+      if (!TEMPORARY.includes(res.status)) break;
+    } catch (e) {
+      lastError = e;
+      res = null;
+      if (e.name !== 'AbortError' && changed < 1 && await refreshConfig()) { changed++; i--; continue; }
+    }
+    if (i < tries - 1) { net('Соединение нестабильно, пробуем ещё раз…'); await sleep(800 * (i + 1)); }
+  }
+  net('');
+  if (!res) throw new Error(lastError?.name === 'AbortError' ? 'Сервер долго не отвечает. Попробуй ещё раз.' : OFFLINE);
 
   const raw = await res.text();
   let data = null;
   try { data = raw ? JSON.parse(raw) : null; } catch {}
 
   if (!res.ok || !data) {
+    if (TEMPORARY.includes(res.status)) throw new Error('Сервер временно недоступен. Попробуй через минуту.');
     const message = data && typeof data === 'object'
       ? data.detail || data.error || data.message
-      : raw;
+      : raw.length < 300 ? raw : '';
     throw new Error(message || `Ошибка сервера (${res.status})`);
   }
   return data;
 }
 
-async function load() {
-  const results = await Promise.allSettled(KEYS.map(k => api('/api/' + k)));
-  results.forEach((r, i) => {
-    const k = KEYS[i];
-    if (r.status === 'fulfilled') { S[k] = r.value; delete S.err[k]; }
-    else { S[k] = null; S.err[k] = r.reason.message; }
-  });
-  render();
-  $('#splash').classList.add('off');
+let loading = null, loadedAt = 0, firstLoad = true;
+function load() {
+  if (loading) return loading;                           // не запускаем пять запросов дважды
+  loading = (async () => {
+    const results = await Promise.allSettled(KEYS.map(k => api('/api/' + k)));
+    const errors = new Set();
+    results.forEach((r, i) => {
+      const k = KEYS[i];
+      if (r.status === 'fulfilled') { S[k] = r.value; delete S.err[k]; }
+      else if (!S[k]) S.err[k] = r.reason.message;        // старые данные не стираем из-за сбоя сети
+      else errors.add(r.reason.message);
+    });
+    if (errors.size) toast([...errors][0]);
+    loadedAt = Date.now();
+    render();
+    if (firstLoad) { firstLoad = false; hideSplash(); }
+  })().finally(() => { loading = null; });
+  return loading;
+}
+
+function hideSplash() {
+  const fonts = document.fonts?.ready || Promise.resolve();
+  Promise.race([fonts, sleep(1500)]).then(() => requestAnimationFrame(() => {
+    $('#splash').classList.add('off');
+    setTimeout(() => $('.page.first')?.classList.remove('first'), 400);
+  }));
 }
 
 function list(key, view, empty, filter = () => true, limit) {
@@ -86,7 +158,7 @@ function taskView(t) {
   if (wait) {
     holdInfo = `<p>${k === 'bot'
       ? 'Скриншот проверяет администратор. Награда начисляется после одобрения.'
-      : 'Награда начисляется сразу после успешной проверки подписки.'}</p>`;
+      : 'Подписка проверяется. Обычно это занимает пару секунд.'}</p>`;
   }
   // Bot tasks are reviewed through the bot/admin flow; the WebApp check endpoint is for channel subscriptions.
   const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}${k === 'bot' ? '' : `<button class="btn tonal" data-check="${id}">Проверить</button>`}</div>`;
@@ -97,6 +169,7 @@ function setNum(el, value) {
   if (!has(value)) { el.textContent = '—'; delete el.dataset.v; return; }
   const from = Number(el.dataset.v) || 0, to = Number(value), start = performance.now();
   el.dataset.v = to;
+  if (firstLoad || from === to) { el.textContent = money(to); return; }
   const frame = now => {
     const p = Math.max(0, Math.min(1, (now - start) / 600));
     el.textContent = money(p < 1 ? Math.round((from + (to - from) * (1 - (1 - p) ** 3)) * 100) / 100 : to);
@@ -134,12 +207,13 @@ function render() {
   $('#taskList').innerHTML = list('tasks', taskView, 'Здесь пока нет заданий.', t =>
     S.filter === 'all' || (S.filter === 'done' ? DONE.includes(status(t)) : kind(t) === S.filter && !DONE.includes(status(t))));
   const ref = S.referrals || {};
-  $('#link').textContent = ref.referral_link || S.err.referrals || 'Ссылка пока недоступна';
+  $('#link').textContent = ref.referral_link || ref.message || S.err.referrals || 'Ссылка пока недоступна';
+  $('#refNote').textContent = ref.reward ? `+${money(ref.reward)} Stars за друга, который выполнит ${ref.tasks_needed} задания` : '';
   $('#refTotal').textContent = money(ref.total_invited ?? me.referrals_count);
   $('#refQual').textContent = money(ref.referrals_qualified ?? me.referrals_qualified);
   $('#refList').innerHTML = list('referrals', r => row('person', r.first_name || 'Пользователь', r.status_label || r.status || 'Статус не передан'), 'Отправь ссылку другу — он появится здесь.');
   const adminEntry=$('#adminEntry');
-  if(adminEntry) adminEntry.hidden=Number(user.id ?? tg?.initDataUnsafe?.user?.id)!==8191675770;
+  if(adminEntry) adminEntry.hidden=me.is_admin!==true;
   renderWallet();
 }
 
@@ -158,7 +232,7 @@ async function loadAdminUsers(q=''){
 async function loadAdminSupportContacts(){
  const d=await api('/api/admin/support');
  S.adminSupport=d.items;
- $('#adminSupportContacts').innerHTML=d.items.length?d.items.map(x=>'<article class="card admin-record"><div class="admin-support-head">'+(x.avatar_url?'<img src="'+esc(x.avatar_url)+'" alt="">':'<div class="admin-support-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div><b>'+esc(x.name)+'</b><small>'+esc(x.role)+' · '+(x.username?'@'+esc(x.username):'username не указан')+'</small></div></div><p>'+esc(x.bio||'Описание не добавлено')+'</p><div class="admin-meta">ID '+esc(x.user_id)+' · '+(x.active?'Показывается':'Скрыт')+' · Порядок: '+esc(x.order)+'</div><div class="row"><button class="btn tonal" data-admin-edit-support="'+esc(x.id)+'">Изменить</button><button class="btn tonal" data-admin-delete-support="'+esc(x.id)+'">Удалить</button></div></article>').join(''):'<div class="empty">Контакты ещё не добавлены.</div>';
+ $('#adminSupportContacts').innerHTML=d.items.length?d.items.map(x=>'<article class="card admin-record"><div class="admin-support-head">'+(x.avatar_url?'<img src="'+esc(apiUrl(x.avatar_url))+'" alt="">':'<div class="admin-support-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div><b>'+esc(x.name)+'</b><small>'+esc(x.role)+' · '+(x.username?'@'+esc(x.username):'username не указан')+'</small></div></div><p>'+esc(x.bio||'Описание не добавлено')+'</p><div class="admin-meta">ID '+esc(x.user_id)+' · '+(x.active?'Показывается':'Скрыт')+' · Порядок: '+esc(x.order)+'</div><div class="row"><button class="btn tonal" data-admin-edit-support="'+esc(x.id)+'">Изменить</button><button class="btn tonal" data-admin-delete-support="'+esc(x.id)+'">Удалить</button></div></article>').join(''):'<div class="empty">Контакты ещё не добавлены.</div>';
 }
 
 function clearSupportForm(){
@@ -181,7 +255,7 @@ async function loadAdminManagement(){
   api('/api/admin/camps'),api('/api/admin/outs'),api('/api/admin/promos'),api('/api/admin/look')
  ]);
  $('#adminCamps').innerHTML=camps.items.length?camps.items.map(c=>'<article class="card admin-record"><div class="admin-record-head"><b>Задание #'+esc(c.id)+'</b><span class="admin-status '+(c.active?'active':'off')+'">'+(c.active?'Активно':'Отключено')+'</span></div><p>'+esc(c.link)+'</p><div class="admin-meta">Цена: '+money(c.price)+' Stars · Места: '+esc(c.used)+' / '+esc(c.slots)+' · Свободно: '+esc(c.free)+'</div>'+(c.active?'<button class="btn tonal wide" data-admin-stop-camp="'+esc(c.id)+'">Отключить задание</button>':'')+'</article>').join(''):'<div class="empty">Заданий пока нет.</div>';
- $('#adminOuts').innerHTML=outs.items.length?outs.items.map(o=>'<article class="card admin-record"><div class="admin-record-head"><b>Заявка #'+esc(o.id)+'</b><b>'+money(o.amount)+' Stars</b></div><p>'+esc(o.name)+' · ID '+esc(o.user)+'</p><div class="admin-meta">Приглашено друзей: '+esc(o.ref_paid)+'</div><div class="row"><button class="btn" data-admin-out="paid" data-oid="'+esc(o.id)+'">Выплачено</button><button class="btn tonal" data-admin-out="no" data-oid="'+esc(o.id)+'">Отклонить</button></div></article>').join(''):'<div class="empty">Ожидающих заявок нет.</div>';
+ $('#adminOuts').innerHTML=outs.items.length?outs.items.map(o=>'<article class="card admin-record"><div class="admin-record-head"><b>Заявка #'+esc(o.id)+'</b><b>'+money(o.amount)+' Stars</b></div><p>'+esc(o.name)+' · ID '+esc(o.user)+'</p><div class="admin-meta">Заданий: '+esc(o.done)+' · Приглашено друзей: '+esc(o.friends)+'</div><div class="row"><button class="btn" data-admin-out="paid" data-oid="'+esc(o.id)+'">Выплачено</button><button class="btn tonal" data-admin-out="no" data-oid="'+esc(o.id)+'">Отклонить</button></div></article>').join(''):'<div class="empty">Ожидающих заявок нет.</div>';
  $('#adminPromos').innerHTML=promos.items.length?promos.items.map(p=>'<article class="item admin-promo"><i>redeem</i><div><b>'+esc(p.code)+'</b><small>'+money(p.amount)+' Stars · Осталось активаций: '+esc(p.uses)+'</small></div><button class="btn tonal admin-small" data-admin-delete-promo="'+encodeURIComponent(p.code)+'">Удалить</button></article>').join(''):'<div class="empty">Промокодов пока нет.</div>';
  const lookItems=look.items.filter(x=>!String(x.key).startsWith('support_contact_'));
  $('#adminLook').innerHTML=lookItems.length?lookItems.map(x=>'<div class="item"><i>palette</i><div><b>'+esc(x.key)+'</b><small>'+esc(x.key==='sticker'?'Стикер приветствия':'Премиум-эмодзи')+' · настройка сохранена</small></div></div>').join(''):'<div class="empty">Используются стандартные настройки оформления.</div>';
@@ -329,7 +403,7 @@ document.addEventListener('click', e => {
   if (d.h) { root.style.setProperty('--h', d.h); store.set('hue', d.h); return paint(); }
   if (d.info==='support') return act(b,async()=>{
     const result=await api('/api/support');
-    const cards=result.items.map(x=>'<article class="support-profile">'+(x.avatar_url?'<img class="support-avatar" src="'+esc(x.avatar_url)+'" alt="">':'<div class="support-avatar support-avatar-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div class="support-profile-body"><span class="support-role">'+esc(x.role)+'</span><b>'+esc(x.name)+'</b><p>'+esc(x.bio||'Команда Bear Stars')+'</p>'+(x.username?'<a class="btn support-link" href="https://t.me/'+encodeURIComponent(x.username)+'" target="_blank" rel="noopener">Написать @'+esc(x.username)+'</a>':'<span class="admin-caption">Username не указан</span>')+'</div></article>').join('');
+    const cards=result.items.map(x=>'<article class="support-profile">'+(x.avatar_url?'<img class="support-avatar" src="'+esc(apiUrl(x.avatar_url))+'" alt="">':'<div class="support-avatar support-avatar-fallback">'+esc((x.name||'?').slice(0,1))+'</div>')+'<div class="support-profile-body"><span class="support-role">'+esc(x.role)+'</span><b>'+esc(x.name)+'</b><p>'+esc(x.bio||'Команда Bear Stars')+'</p>'+(x.username?'<a class="btn support-link" href="https://t.me/'+encodeURIComponent(x.username)+'" target="_blank" rel="noopener">Написать @'+esc(x.username)+'</a>':'<span class="admin-caption">Username не указан</span>')+'</div></article>').join('');
     sheet('<h2>Команда Bear Stars</h2><p class="admin-caption">Выбери специалиста, чтобы связаться напрямую.</p>'+(cards||'<div class="empty">Контакты поддержки пока не добавлены.</div>')+'<p class="admin-caption">Не отправляй никому пароли и коды входа.</p>');
   });
   if (d.info) return sheet(INFO[d.info]);
@@ -389,14 +463,12 @@ document.addEventListener('pointerdown', e => {
   setTimeout(() => wave.remove(), 500);
 });
 
-tg?.ready();
-tg?.expand();
-root.dataset.theme = store.get('theme') || tg?.colorScheme || 'dark';
-root.style.setProperty('--h', store.get('hue') || '255');
 paint();
 tg?.BackButton?.onClick(() => $('#sheet').open ? $('#sheet').close() : go('home'));
 $('#sheet').addEventListener('close', backButton);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
-render();
-setTimeout(() => $('#splash').classList.add('off'), 2500);
+// при возвращении в приложение обновляем данные, но не чаще раза в 20 секунд
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - loadedAt > 20000) load(); });
+window.addEventListener('online', () => load());
+setTimeout(() => $('#splash').classList.add('slow'), 2500);
+setTimeout(() => { if (firstLoad) { firstLoad = false; render(); hideSplash(); } }, 12000);
 load();

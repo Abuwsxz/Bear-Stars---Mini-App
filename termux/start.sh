@@ -45,6 +45,9 @@ cp -p "$PROJECT_DIR/web_api.py" "$BACKUP_DIR/web_api.py"
 if [ -d "$PROJECT_DIR/web" ]; then cp -a "$PROJECT_DIR/web" "$BACKUP_DIR/web"; fi
 cp "$REPO_DIR/star_bot.py" "$PROJECT_DIR/star_bot.py"
 cp "$REPO_DIR/web_api.py" "$PROJECT_DIR/web_api.py"
+cp "$REPO_DIR/core.py" "$PROJECT_DIR/core.py"
+mkdir -p "$PROJECT_DIR/banners"
+cp -a "$REPO_DIR/banners/." "$PROJECT_DIR/banners/"
 mkdir -p "$PROJECT_DIR/web"
 cp -a "$REPO_DIR/web/." "$PROJECT_DIR/web/"
 
@@ -55,7 +58,7 @@ stop_managed() {
     if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
       cmd="$(ps -p "$pid" -o args= 2>/dev/null || true)"
       case "$cmd" in
-        *"$pattern"*) kill "$pid" 2>/dev/null || true; sleep 2 ;;
+        *"$pattern"*) kill "$pid" 2>/dev/null || true; for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done ;;
         *) fail "PID-файл $pid_file указывает не на $label. Не останавливаю чужой процесс." ;;
       esac
     fi
@@ -67,7 +70,7 @@ stop_managed() {
 }
 stop_managed "$PROJECT_DIR/.star_bot.pid" "star_bot.py" "star_bot.py"
 stop_managed "$PROJECT_DIR/.web_api.pid" "web_api.py" "web_api.py"
-python -m py_compile "$PROJECT_DIR/star_bot.py" "$PROJECT_DIR/web_api.py" || fail "Проверка Python не пройдена; исходники сохранены, процессы не запускаю."
+python -m py_compile "$PROJECT_DIR/core.py" "$PROJECT_DIR/star_bot.py" "$PROJECT_DIR/web_api.py" || fail "Проверка Python не пройдена; исходники сохранены, процессы не запускаю."
 
 GH_LOGIN="$(gh api user --jq .login)"
 GH_ID="$(gh api user --jq .id)"
