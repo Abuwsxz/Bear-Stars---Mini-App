@@ -3,10 +3,10 @@
 // Нажатие на строку с игроком открывает его карточку, где можно выдать звёзды или забанить.
 (() => {
   const T = { users: 'Игроки', tasks: 'Выполнения', outs: 'Выводы', camps: 'Задания', promos: 'Промокоды', used: 'Активации', ref_log: 'Рефералы',
-    event_log: 'Новый год', campaign_joins: 'Вступления', admin_log: 'Журнал', look: 'Оформление', meta: 'Служебное', notices: 'Уведомления', starts: 'Открытия ботов' };
+    event_log: 'Новый год', campaign_joins: 'Вступления', admin_log: 'Журнал', look: 'Оформление', meta: 'Служебное', notices: 'Уведомления', starts: 'Открытия ботов', proofs: 'Автопроверка' };
   const C = { id: 'ID', name: 'Имя', ref: 'Пригласил', balance: 'Баланс', banned: 'Бан', ref_paid: 'Друзей засчитано', joined: 'Пришёл', user: 'Игрок', user_id: 'Игрок',
     camp: 'Задание', chat: 'Канал', link: 'Ссылка', status: 'Статус', ts: 'Время', amount: 'Сумма', price: 'Цена', slots: 'Мест', active: 'Активно', code: 'Код', uses: 'Осталось',
-    k: 'Ключ', v: 'Значение', friend: 'Друг', source: 'Откуда', action: 'Действие', detail: 'Подробно', kind: 'Тип', stars: 'Звёзды', flakes: 'Снежинки', day: 'День', done: 'Завершено',
+    note: 'Комментарий', k: 'Ключ', v: 'Значение', friend: 'Друг', source: 'Откуда', action: 'Действие', detail: 'Подробно', kind: 'Тип', stars: 'Звёзды', flakes: 'Снежинки', day: 'День', done: 'Завершено',
     username: 'Username', first_name: 'Имя', joined_at: 'Время', text: 'Текст' };
   const V = { status: { done: 'Выполнено', hold: 'На проверке', cancel: 'Отменено', revoked: 'Отозвано', wait: 'Ждёт', paid: 'Выплачено', no: 'Отклонено' },
     banned: { 0: 'Нет', 1: 'Забанен' }, active: { 0: 'Нет', 1: 'Да' }, done: { 0: 'Нет', 1: 'Да' }, kind: { gift: 'Подарок', game: 'Игра', chest: 'Сундук', channel: 'Канал', chat: 'Чат', bot: 'Бот' } };

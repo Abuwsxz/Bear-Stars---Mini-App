@@ -183,26 +183,33 @@ async def me(r):
     return web.json_response(result)
 
 
-def task_json(cid, chat, status=""):
+def task_json(cid, chat, status="", note="", auto=False):
     bot = chat.startswith("bot:")
+    steps = ["Запусти бота", *([note] if note else []), "Вернись сюда и нажми «Проверить». Не меняй имя в Telegram до проверки" if auto else
+             "Перешли сообщение бота в чат с Bear Stars, награда придёт сразу"]
     return {"id": cid, "title": "Задание в боте" if bot else "Задание на подписку",
-            "description": "Запусти бота и перешли любое его сообщение в чат с Bear Stars — награда придёт сразу."
+            "description": "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
             if bot else "Подпишись на канал и нажми «Проверить» — награда придёт сразу.",
-            "category": "bot" if bot else "channel", "reward": TASK_REWARD / 100,
+            "category": "bot" if bot else "channel", "auto": bool(auto), "reward": TASK_REWARD / 100,
             "button_text": "Открыть бота" if bot else "Открыть задание", "status": "hold" if status == "wait" else status}
 
 
 async def tasks(r):
     uid = r["uid"]
     with session() as db:
-        free = db.execute("""SELECT c.id,c.chat FROM camps c WHERE c.active=1
+        free = db.execute("""SELECT c.id,c.chat,c.note,c.auto FROM camps c WHERE c.active=1
             AND c.slots>(SELECT COUNT(*) FROM tasks t WHERE t.camp=c.id AND t.status!='cancel')
             AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.user=? AND t.chat=c.chat AND t.status!='cancel')
             ORDER BY c.id""", (uid,)).fetchall()
-        mine = db.execute("SELECT camp,chat,status FROM tasks WHERE user=? AND status IN ('hold','wait','done') "
+        mine = db.execute("SELECT camp,chat,status,(SELECT auto FROM camps WHERE id=camp) auto FROM tasks WHERE user=? AND status IN ('hold','wait','done') "
                           "ORDER BY ts DESC LIMIT 50", (uid,)).fetchall()
-    return web.json_response({"items": [task_json(x["id"], x["chat"]) for x in free] +
-                              [task_json(x["camp"], x["chat"], x["status"]) for x in mine]})
+    return web.json_response({"items": [task_json(x["id"], x["chat"], note=x["note"], auto=x["auto"]) for x in free] +
+                              [task_json(x["camp"], x["chat"], x["status"], auto=x["auto"]) for x in mine]})
+
+
+def names(r):
+    tg = r["tg_user"]
+    return core.person_names(tg.get("first_name"), tg.get("last_name"), tg.get("username"))
 
 
 async def start_task(r):
@@ -216,8 +223,9 @@ async def start_task(r):
         if core.free_slots(db, cid) <= 0:
             raise Refused("Места закончились")
         if c["chat"].startswith("bot:"):
-            core.mark_start(db, uid, cid)
-            return web.json_response({"url": c["link"], "message": "Перешли сообщение бота в чат с Bear Stars."})
+            core.mark_start(db, uid, cid, names(r))
+            return web.json_response({"url": c["link"], "message": "Выполни задание, вернись и нажми «Проверить»."
+                                      if c["auto"] else "Перешли сообщение бота в чат с Bear Stars."})
     return web.json_response({"url": c["track_link"] or c["link"],
                               "message": "После подписки нажми «Проверить»."})
 
@@ -228,6 +236,9 @@ async def check_task(r):
         chat = one(db, "SELECT chat FROM camps WHERE id=? AND active=1", cid)
         if not chat:
             raise web.HTTPNotFound(text="Задание не найдено")
+        if core.is_auto(db, chat):
+            core.ask_check(db, uid, cid, names(r))
+            return web.json_response({"message": "Проверяем. Бот напишет, когда задание подтвердится."})
         if chat.startswith("bot:"):
             raise Refused("Перешли любое сообщение этого бота в чат с Bear Stars.")
         state = await core.subscription(r.app[BOT], chat, uid)
@@ -270,7 +281,7 @@ async def referrals(r):
 async def transactions(r):
     titles = {"done": "Награда за задание", "cancel": "Задание отменено: нет подписки", "revoked": "Награда отозвана"}
     with session() as db:
-        rows = db.execute("SELECT ts,status FROM tasks WHERE user=? ORDER BY ts DESC LIMIT 100", (r["uid"],)).fetchall()
+        rows = db.execute("SELECT ts,status,chat FROM tasks WHERE user=? ORDER BY ts DESC LIMIT 100", (r["uid"],)).fetchall()
         prizes = db.execute("SELECT ts,stars,kind FROM event_log WHERE user=? AND stars>0 ORDER BY ts DESC LIMIT 100",
                             (r["uid"],)).fetchall()
         friends = db.execute("SELECT l.ts,u.name FROM ref_log l LEFT JOIN users u ON u.id=l.friend WHERE l.ref=? "
@@ -287,7 +298,8 @@ async def transactions(r):
               "amount": None if x["status"] == "no" else -x["amount"] / 100, "created_at": x["ts"]} for x in outs]
     items = more + [{"title": "Новогодний сундук" if x["kind"] == "chest" else "Новогодний подарок", "type": "income",
               "amount": x["stars"] / 100, "created_at": x["ts"]} for x in prizes] + [{
-        "title": titles.get(x["status"], "Задание на проверке"),
+        "title": "Задание с ботом не подтвердилось" if x["status"] == "cancel" and x["chat"].startswith("bot:")
+        else titles.get(x["status"], "Задание на проверке"),
         "type": "income" if x["status"] == "done" else "pending",
         "amount": TASK_REWARD / 100 if x["status"] == "done" else None,
         "created_at": x["ts"]} for x in rows]
@@ -360,7 +372,7 @@ DB_PAGE = 50
 DB_MONEY = {"balance", "amount", "price", "stars"}              # хранятся в сотых долях звезды
 DB_TIME = {"ts", "joined", "joined_at"}
 DB_USER = {"users": ("id", "ref"), "ref_log": ("ref", "friend")}
-DB_ORDER = ("users", "tasks", "outs", "camps", "promos", "used", "ref_log", "event_log", "campaign_joins", "admin_log")
+DB_ORDER = ("users", "tasks", "outs", "camps", "promos", "used", "ref_log", "proofs", "event_log", "campaign_joins", "admin_log")
 
 
 def db_tables(db):
@@ -550,10 +562,13 @@ async def admin_camps(r):
     with session() as db:
         rows = db.execute("""SELECT c.*,(SELECT COUNT(*) FROM tasks t WHERE t.camp=c.id AND t.status!='cancel') used
             FROM camps c ORDER BY c.id DESC LIMIT 100""").fetchall()
+        watch = core.watching(db)
     return web.json_response({"items": [{
         "id": x["id"], "chat": x["chat"], "link": x["link"], "price": x["price"] / 100,
         "slots": x["slots"], "used": x["used"], "free": max(0, x["slots"] - x["used"]),
-        "active": bool(x["active"]), "track_link": x["track_link"]} for x in rows]})
+        "active": bool(x["active"]), "track_link": x["track_link"], "bot": x["chat"].startswith("bot:"),
+        "auto": bool(x["auto"]), "word": x["word"] or "",
+        "note": x["note"] or ""} for x in rows], "watch": watch, "notes": [list(n) for n in core.NOTES]})
 
 
 async def admin_create_camp(r):
@@ -563,8 +578,19 @@ async def admin_create_camp(r):
     slots = integer(data.get("slots"), 1, core.MAX_SLOTS, "Мест: от 1 до 100000")
     chat = await core.resolve_chat(r.app[BOT], str(data.get("kind", "")), link, str(data.get("chat_id") or "").strip())
     with session() as db:
-        cid = await core.create_camp(r.app[BOT], db, link, chat, price, slots, "web")
+        cid = await core.create_camp(r.app[BOT], db, link, chat, price, slots, "web", data.get("note"))
+        if chat.startswith("bot:"):
+            core.set_check(db, cid, data.get("auto") is True, data.get("word"), "web")
     return web.json_response({"id": cid, "message": "Задание создано"})
+
+
+async def admin_camp_note(r):
+    data, cid = await body(r), int(r.match_info["cid"])
+    with session() as db:
+        core.set_note(db, cid, data.get("note"), "web")
+        if isinstance(data.get("auto"), bool):
+            core.set_check(db, cid, data["auto"], data.get("word"), "web")
+    return web.json_response({"message": "Сохранено"})
 
 
 async def admin_stop_camp(r):
@@ -852,6 +878,7 @@ def make_app():
     get("/api/admin/camps", admin_camps)
     post("/api/admin/camps", admin_create_camp)
     post("/api/admin/camps/{cid%s}/stop" % NUM, admin_stop_camp)
+    post("/api/admin/camps/{cid%s}/note" % NUM, admin_camp_note)
     get("/api/admin/outs", admin_outs)
     post("/api/admin/outs/{oid%s}/decide" % NUM, admin_decide_out)
     get("/api/admin/promos", admin_promos)

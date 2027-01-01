@@ -156,13 +156,13 @@ function taskView(t) {
   const id = esc(encodeURIComponent(t.id));
   let holdInfo = '';
   if (wait) {
-    holdInfo = `<p>${k === 'bot'
+    holdInfo = `<p>${t.auto ? 'Ждём подтверждения от бота. Это может занять до 24 часов, бот Bear Stars напишет.' : k === 'bot'
       ? 'Проверяет администратор. Награда начисляется после одобрения.'
       : 'Подписка проверяется. Обычно это занимает пару секунд.'}</p>`;
   }
   // Bot tasks are reviewed through the bot/admin flow; the WebApp check endpoint is for channel subscriptions.
-  const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}${k === 'bot' ? '' : `<button class="btn tonal" data-check="${id}">Проверить</button>`}</div>`;
-  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} <em class="star" role="img" aria-label="Stars"></em></span></div><p>${esc(t.description)}</p>${holdInfo}${buttons}</article>`;
+  const buttons = done ? '' : `<div class="row">${wait ? '' : `<button class="btn" data-start="${id}">${esc(t.button_text || 'Открыть')}</button>`}${k === 'bot' && !t.auto || k === 'bot' && wait ? '' : `<button class="btn tonal" data-check="${id}">Проверить</button>`}</div>`;
+  return `<article class="task ${k} ${done ? 'done' : wait ? 'wait' : ''}"><div class="item"><i>${icon}</i><div><b>${esc(t.title)}</b><small>${esc(type)}, ${esc(label.toLowerCase())}</small></div><span class="reward">${has(t.reward) ? '+' + money(t.reward) : '—'} <em class="star" role="img" aria-label="Stars"></em></span></div><p style="white-space:pre-line">${esc(t.description)}</p>${holdInfo}${buttons}</article>`;
 }
 
 function setNum(el, value) {
@@ -274,6 +274,14 @@ function watch() {
 }
 
 
+// Комментарий к заданию «Бот»: свой текст или готовый вариант
+function noteField(id,box,extra=''){
+ return '<div id="'+box+'" style="min-width:0" '+extra+'><label for="'+id+'">Что должен сделать игрок</label><div class="chips" style="flex-wrap:wrap;overflow:visible;margin-left:0;margin-right:0;padding-left:0;padding-right:0" data-note-list></div><textarea id="'+id+'" rows="3" maxlength="300" placeholder="Выбери вариант выше или напиши свой"></textarea><label for="'+id+'Auto">Как проверять</label><select id="'+id+'Auto"><option value="">Игрок пересылает сообщение бота</option><option value="1">По сообщению мне в личку</option></select><label for="'+id+'Word">Слово в сообщении о выполнении (только для проверки по личке, можно пусто)</label><input id="'+id+'Word" maxlength="60" placeholder="выполнил задание" autocomplete="off"><p class="admin-caption" data-watch-off hidden>Вход в твой аккаунт не выполнен, проверка по личке не работает. В Termux: python ~/bearstars/login.py</p></div>';
+}
+function fillNotes(){
+ $$('[data-watch-off]').forEach(el=>{el.hidden=S.watch!==false;});
+ $$('[data-note-list]').forEach(el=>{el.innerHTML=(S.notes||[]).map(([title,text])=>'<button type="button" data-note-text="'+esc(text)+'">'+esc(title)+'</button>').join('');});
+}
 // Выключатель «5 заданий для реф-ссылки»
 $('#adminStats').insertAdjacentHTML('afterend','<div class="card setting" id="refLimit" hidden><b>Реферальная ссылка</b><small></small><div class="seg" style="grid-template-columns:1fr 1fr"><button data-ref-limit="on"></button><button data-ref-limit="off">Сразу всем</button></div></div>');
 function drawRefLimit(on,need){
@@ -319,7 +327,8 @@ async function loadAdminManagement(){
  const [camps,outs,promos,look]=await Promise.all([
   api('/api/admin/camps'),api('/api/admin/outs'),api('/api/admin/promos'),api('/api/admin/look')
  ]);
- $('#adminCamps').innerHTML=camps.items.length?camps.items.map(c=>'<article class="card admin-record"><div class="admin-record-head"><b>Задание #'+esc(c.id)+'</b><span class="admin-status '+(c.active?'active':'off')+'">'+(c.active?'Активно':'Отключено')+'</span></div><p>'+esc(c.link)+'</p><div class="admin-meta">Цена: '+money(c.price)+' Stars · Места: '+esc(c.used)+' / '+esc(c.slots)+' · Свободно: '+esc(c.free)+'</div>'+(c.active?'<button class="btn tonal wide" data-admin-stop-camp="'+esc(c.id)+'">Отключить задание</button>':'')+'</article>').join(''):'<div class="empty">Заданий пока нет.</div>';
+ S.camps=camps.items;S.notes=camps.notes||[];S.watch=camps.watch;fillNotes();
+ $('#adminCamps').innerHTML=camps.items.length?camps.items.map(c=>'<article class="card admin-record"><div class="admin-record-head"><b>Задание #'+esc(c.id)+'</b><span class="admin-status '+(c.active?'active':'off')+'">'+(c.active?'Активно':'Отключено')+'</span></div><p>'+esc(c.link)+'</p><div class="admin-meta">Цена: '+money(c.price)+' Stars · Места: '+esc(c.used)+' / '+esc(c.slots)+' · Свободно: '+esc(c.free)+'</div>'+(c.note?'<p>Что сделать: '+esc(c.note)+'</p>':'')+(c.bot?'<p>Проверка: '+(c.auto?'по сообщению мне в личку'+(c.word?', слово «'+esc(c.word)+'»':''):'игрок пересылает сообщение')+'</p>':'')+(c.active&&c.bot?'<button class="btn tonal wide" data-camp-note="'+esc(c.id)+'" style="margin-bottom:8px">Комментарий и проверка</button>':'')+(c.active?'<button class="btn tonal wide" data-admin-stop-camp="'+esc(c.id)+'">Отключить задание</button>':'')+'</article>').join(''):'<div class="empty">Заданий пока нет.</div>';
  $('#adminOuts').innerHTML=outs.items.length?outs.items.map(o=>'<article class="card admin-record"><div class="admin-record-head"><b>Заявка #'+esc(o.id)+'</b><b>'+money(o.amount)+' Stars</b></div><p>'+esc(o.name)+' · ID '+esc(o.user)+'</p><div class="admin-meta">Заданий: '+esc(o.done)+' · Приглашено друзей: '+esc(o.friends)+'</div><div class="row"><button class="btn" data-admin-out="paid" data-oid="'+esc(o.id)+'">Выплачено</button><button class="btn tonal" data-admin-out="no" data-oid="'+esc(o.id)+'">Отклонить</button></div></article>').join(''):'<div class="empty">Ожидающих заявок нет.</div>';
  $('#adminPromos').innerHTML=promos.items.length?promos.items.map(p=>'<article class="item admin-promo"><i>redeem</i><div><b>'+esc(p.code)+'</b><small>'+money(p.amount)+' Stars · Осталось активаций: '+esc(p.uses)+'</small></div><button class="btn tonal admin-small" data-admin-delete-promo="'+encodeURIComponent(p.code)+'">Удалить</button></article>').join(''):'<div class="empty">Промокодов пока нет.</div>';
  const lookItems=look.items.filter(x=>!String(x.key).startsWith('support_contact_'));
@@ -387,11 +396,21 @@ document.addEventListener('click', e => {
   if(d.adminBan)return act(b,async()=>{const banned=d.adminBan==='ban';await api('/api/admin/users/'+encodeURIComponent(b.dataset.uid)+'/ban',{banned});toast(banned?'Пользователь заблокирован':'Блокировка снята');await loadAdminUser(b.dataset.uid);await loadAdminUsers($('#adminQuery').value.trim());});
 
   if('adminCreateCamp' in d)return act(b,async()=>{
-    const payload={kind:$('#campKind').value,link:$('#campLink').value.trim(),chat_id:$('#campChat').value.trim(),price:$('#campPrice').value,slots:$('#campSlots').value};
+    const payload={kind:$('#campKind').value,link:$('#campLink').value.trim(),chat_id:$('#campChat').value.trim(),price:$('#campPrice').value,slots:$('#campSlots').value,note:$('#campKind').value==='bot'?$('#campNote').value.trim():'',auto:$('#campNoteAuto').value==='1',word:$('#campNoteWord').value.trim()};
     const r=await api('/api/admin/camps',payload);
     toast('Задание #'+r.id+' создано');
-    $('#campLink').value='';$('#campChat').value='';$('#campPrice').value='';$('#campSlots').value='';
+    $('#campLink').value='';$('#campChat').value='';$('#campPrice').value='';$('#campSlots').value='';$('#campNote').value='';$('#campNoteAuto').value='';$('#campNoteWord').value='';
     await loadAdminManagement();await loadAdmin();
+  });
+  if('noteText' in d){b.closest('[data-note-list]').parentElement.querySelector('textarea').value=d.noteText;return;}
+  if(d.campNote){
+    const c=(S.camps||[]).find(x=>String(x.id)===d.campNote);if(!c)return;
+    sheet('<h2>Задание #'+esc(c.id)+'</h2><div class="admin-form">'+noteField('editNote','editNoteBox')+'</div><button class="btn wide" data-camp-note-save="'+esc(c.id)+'">Сохранить</button>');
+    $('#editNote').value=c.note;$('#editNoteAuto').value=c.auto?'1':'';$('#editNoteWord').value=c.word||'';fillNotes();return;
+  }
+  if(d.campNoteSave)return act(b,async()=>{
+    const r=await api('/api/admin/camps/'+encodeURIComponent(d.campNoteSave)+'/note',{note:$('#editNote').value.trim(),auto:$('#editNoteAuto').value==='1',word:$('#editNoteWord').value.trim()});
+    $('#sheet').close();toast(r.message);await loadAdminManagement();
   });
   if(d.adminStopCamp)return act(b,async()=>{
     await api('/api/admin/camps/'+encodeURIComponent(d.adminStopCamp)+'/stop',{});
@@ -532,8 +551,8 @@ document.addEventListener('pointerdown', e => {
   setTimeout(() => wave.remove(), 500);
 });
 
-$('#campKind').insertAdjacentHTML('afterend','<p class="admin-caption" id="campBotNote" hidden>Сначала проверь сам: запусти бота и попробуй переслать его сообщение. Если пересылка запрещена, задание выполнить не получится.</p>');
-$('#campKind').addEventListener('change',e=>{$('#campBotNote').hidden=e.target.value!=='bot';});
+$('#campKind').insertAdjacentHTML('afterend','<p class="admin-caption" id="campBotNote" hidden>Сначала проверь сам: запусти бота и попробуй переслать его сообщение. Если пересылка запрещена, задание выполнить не получится.</p>'+noteField('campNote','campNoteBox','hidden'));
+$('#campKind').addEventListener('change',e=>{$('#campBotNote').hidden=$('#campNoteBox').hidden=e.target.value!=='bot';});
 
 paint();
 tg?.BackButton?.onClick(() => $('#sheet').open ? $('#sheet').close() : go('home'));
