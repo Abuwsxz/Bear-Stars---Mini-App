@@ -1,7 +1,7 @@
 """Bear Stars: бот заданий со звёздами. pip install aiogram
 Запуск: задай переменные BOT_TOKEN и ADMIN_ID, затем python star_bot.py
 Рядом должны лежать core.py (общая логика с web_api.py) и папка banners."""
-import asyncio, html, json, logging, os, random, re, time
+import asyncio, html, logging, os, random, re, time
 from urllib.parse import urlencode
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramNetworkError, TelegramServerError
@@ -10,7 +10,7 @@ from aiogram.types import (BotCommand, BufferedInputFile, CallbackQuery, ChatMem
                            InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb,
                            InputMediaPhoto, MenuButtonWebApp, Message, WebAppInfo)
 
-import core, newyear, watch
+import core, newyear
 from core import (ADMIN_ID as ADMIN, MIN_PRICE, MIN_WITHDRAW, REF_REWARD,
                   REF_TASKS, TASK_REWARD, Limiter, Refused)
 
@@ -115,7 +115,7 @@ async def check_holds(bot):
     rows = db.execute("SELECT user,chat FROM tasks WHERE status='hold' AND ts<=?",
                       (int(time.time()) - core.HOLD,)).fetchall()
     for uid, chat in rows:
-        state = "yes" if chat.startswith("bot:") else await core.subscription(bot, chat, uid)
+        state = await core.subscription(bot, chat, uid)
         if state == "yes":
             core.confirm(db, uid, chat)
         elif state == "no":
@@ -264,26 +264,6 @@ def home_text(uid, hello=False):
             f"{pe('gift')} Вывод подарками от <b>{st(MIN_WITHDRAW)}</b></blockquote>")
 
 
-FORWARD = "запусти бота из задания и перешли сюда любое его сообщение. Награда придёт сразу."
-
-
-@user_r.message(F.forward_origin)
-async def got_forward(m: Message):
-    """Задание «Бот»: пересланное сообщение доказывает, что игрок запустил бота."""
-    uid, origin = m.from_user.id, m.forward_origin
-    if not one("SELECT 1 FROM users WHERE id=?", uid):
-        return await m.answer("Сначала /start")
-    sender = getattr(origin, "sender_user", None)
-    if not sender or not sender.is_bot:
-        return await m.answer("Это сообщение не от бота. Чтобы выполнить задание, " + FORWARD)
-    try:
-        core.take_forward(db, uid, sender.username, origin.date.timestamp())
-    except Refused as e:
-        return await m.answer(f"{e}.")
-    await send(m, f"{pe('party')} Задание засчитано! <b>+{st(TASK_REWARD)}</b> на балансе",
-               kb([button("🎯 Ещё задания", "tasks", "success"), button("⬅️ В меню", "home")]))
-
-
 @user_r.message(CommandStart())
 async def start(m: Message, command: CommandObject):
     uid = m.from_user.id
@@ -318,12 +298,8 @@ def number(data, prefix):
     return int(tail) if tail.isdigit() and len(tail) < 19 else None
 
 
-def user_names(u):
-    return core.person_names(u.first_name, u.last_name, u.username)
-
-
 async def task_screen(m, user, after=0):
-    uid, names = user.id, user_names(user)
+    uid = user.id
     rows = [r for r in db.execute(
         "SELECT id,COALESCE(track_link,link),chat FROM camps WHERE active=1 AND chat NOT IN "
         "(SELECT chat FROM tasks WHERE user=? AND status!='cancel') ORDER BY id", (uid,)).fetchall()
@@ -336,20 +312,10 @@ async def task_screen(m, user, after=0):
                           True)
     cid, link, chat = next((r for r in rows if r[0] > after), rows[0])
     left = len(rows)
-    if chat.startswith("bot:"):
-        core.mark_start(db, uid, cid, names)
-        auto = core.is_auto(db, chat)
-        note = one("SELECT note FROM camps WHERE id=?", cid)
-        steps = [f"Запусти <a href=\"{html.escape(link)}\">бота</a>", *([html.escape(note)] if note else []),
-                 "Вернись и нажми «Проверить»" if auto else "Перешли сюда сообщение этого бота"]
-        what = f"{pe('rocket')} <b>Что сделать:</b>\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
-        action = button("✅ Проверить", f"chk:{cid}", "success") if auto else button("📨 Как переслать", f"shot:{cid}", "success")
-        warn = "Не меняй имя в Telegram, пока идёт проверка." if auto else "Награда приходит сразу. Подойдёт только новое сообщение от этого бота."
-    else:
-        what = f"{pe('target')} Подпишись на <a href=\"{html.escape(link)}\">канал</a> и нажми «Проверить»"
-        action = button("✅ Проверить", f"chk:{cid}", "success")
-        warn = ("Награда приходит сразу. Не отписывайся — при выводе подписки проверяются снова."
-                if core.HOLD <= 0 else f"Не отписывайся {core.HOLD_DAYS:g} дн., иначе награда не начислится.")
+    what = f"{pe('target')} Подпишись на <a href=\"{html.escape(link)}\">канал</a> и нажми «Проверить»"
+    action = button("✅ Проверить", f"chk:{cid}", "success")
+    warn = ("Награда приходит сразу. Не отписывайся — при выводе подписки проверяются снова."
+            if core.HOLD <= 0 else f"Не отписывайся {core.HOLD_DAYS:g} дн., иначе награда не начислится.")
     text = (f"<b>Задание #{cid}</b> · доступно: {left}\n\n{what}\n\n"
             f"{pe('star')} Награда: <b>+{st(TASK_REWARD)}</b>\n\n"
             f"<blockquote>{pe('warn')} {warn}</blockquote>")
@@ -475,15 +441,8 @@ async def withdraw(c: CallbackQuery, bot: Bot):
 async def check(c: CallbackQuery, bot: Bot):
     uid, cid = c.from_user.id, number(c.data, "chk:")
     chat = one("SELECT chat FROM camps WHERE id=? AND active=1", cid)
-    if not chat or not one("SELECT 1 FROM users WHERE id=?", uid) or chat.startswith("bot:") and not core.is_auto(db, chat):
+    if not chat or not one("SELECT 1 FROM users WHERE id=?", uid):
         return await c.answer("Задание недоступно")
-    if chat.startswith("bot:"):
-        try:
-            core.ask_check(db, uid, cid, user_names(c.from_user))
-        except Refused as e:
-            return await c.answer(str(e)[:190], show_alert=True)
-        await c.answer("Проверяем! Бот напишет, когда задание подтвердится.", show_alert=True)
-        return await task_screen(c.message, c.from_user, cid)
     state = await core.subscription(bot, chat, uid)
     if state != "yes":
         return await c.answer("Подписка не найдена. Подпишись и нажми ещё раз." if state == "no" else
@@ -495,16 +454,6 @@ async def check(c: CallbackQuery, bot: Bot):
     await c.answer(f"🎉 Засчитано! +{stars(TASK_REWARD)} на балансе" if core.HOLD <= 0 else
                    f"Засчитано! Награда придёт через {core.HOLD_DAYS:g} дн.", show_alert=True)
     await task_screen(c.message, c.from_user, cid)
-
-
-@user_r.callback_query(F.data.startswith("shot:"))
-async def ask_shot(c: CallbackQuery):
-    await c.answer("1. Сделай всё, что написано в задании.\n2. Зажми любое его сообщение и выбери «Переслать».\n3. Выбери чат с Bear Stars.", show_alert=True)
-
-
-@user_r.message(F.photo)
-async def got_shot(m: Message):
-    await m.answer("Скриншоты больше не нужны: " + FORWARD)
 
 
 @user_r.message(Command("promo"))
@@ -533,10 +482,9 @@ HELP = """Админ-панель. Ещё команды:
 PANEL = kb([button("➕ Добавить задание", "adm:add", "success")],
            [button("📋 Задания", "adm:camps"), button("📣 Рассылка", "adm:post")],
            [button("💸 Заявки", "adm:outs"), button("📊 Статистика", "adm:stats")],
-           [button("⏳ Ждут проверки", "adm:waits")],
            [button("🎨 Оформление", "adm:look", "primary"), button("🎄 Новый год", "adm:ny", "danger")],
            [button("🤝 Реф-ссылка", "adm:ref")])
-KINDS = {"channel": "канал", "chat": "чат", "bot": "бот"}
+KINDS = {"channel": "канал", "chat": "чат"}
 sending = set()
 
 
@@ -581,13 +529,10 @@ async def admin(m: Message, command: CommandObject, bot: Bot):
         editing.clear()
     try:
         if cmd == "camps":
-            rows = db.execute("SELECT id,link,chat,note,auto,word FROM camps WHERE active=1").fetchall()
-            for i, link, chat, note, auto, word in rows:
-                await m.answer(f"Задание {i}: {link}\nСвободно мест: {free_slots(i)}" + (f"\nКомментарий: {note}" if note else "")
-                               + ("" if not chat.startswith("bot:") else "\nПроверка: " + (("по сообщению тебе в личку" + (f", слово «{word}»" if word else ""))
-                                  if auto else "игрок пересылает сообщение")) + ("\n" + WATCH_OFF if auto and not core.watching(db) else ""), parse_mode=None,
-                               reply_markup=kb([button("🗑 Убрать", f"stop:{i}", "danger")]
-                                               + ([button("✏️ Комментарий", f"cnote:{i}"), button("🔎 Проверка", f"cmode:{i}")] if chat.startswith("bot:") else [])))
+            rows = db.execute("SELECT id,link FROM camps WHERE active=1").fetchall()
+            for i, link in rows:
+                await m.answer(f"Задание {i}: {link}\nСвободно мест: {free_slots(i)}", parse_mode=None,
+                               reply_markup=kb([button("🗑 Убрать", f"stop:{i}", "danger")]))
             text = f"Активных заданий: {len(rows)}"
         elif cmd == "outs":
             rows = db.execute("SELECT o.id,o.user,o.amount,u.name FROM outs o "
@@ -706,15 +651,6 @@ async def panel(c: CallbackQuery, bot: Bot):
             "Выбери значок и пришли вместо него премиум-эмодзи. ✓ — уже заменён.\n"
             "Работает, пока у владельца бота есть Telegram Premium; иначе бот сам покажет обычные эмодзи.",
             reply_markup=kb(*rows))
-    if c.data == "adm:waits":
-        rows = db.execute("SELECT t.user,t.camp,t.chat,u.name,s.names FROM tasks t LEFT JOIN users u ON u.id=t.user "
-                          "LEFT JOIN starts s ON s.user=t.user AND s.camp=t.camp WHERE t.status='wait' ORDER BY t.ts LIMIT 20").fetchall()
-        for r in rows:
-            who = " / ".join(json.loads(r["names"] or "[]")) or r["name"] or "Без имени"
-            await c.message.answer(f"Задание {r['camp']}, бот @{r['chat'][4:]}\nИгрок: {who}\nID {r['user']}", parse_mode=None,
-                                   reply_markup=kb([button("✅ Принять", f"ok:{r['user']}:{r['camp']}", "success"),
-                                                    button("❌ Отклонить", f"bad:{r['user']}:{r['camp']}", "danger")]))
-        return await c.message.answer(f"Ждут проверки: {len(rows)}" + ("\n" + WATCH_OFF if core.auto_chats(db) and not core.watching(db) else ""))
     if c.data == "adm:add":
         return await c.message.answer("Что добавить?", reply_markup=kb(
             [button(v.title(), f"new:{k}") for k, v in KINDS.items()]))
@@ -853,12 +789,6 @@ async def set_look(m: Message, bot: Bot):
     key = editing[ADMIN]
     if key == "post":
         return await post_step(m, bot)
-    if key.startswith("note:"):
-        return await save_note(m, key, m.text)
-    if key.startswith("word:"):
-        if not m.text or len(m.text) > 60:
-            return await m.answer("Нужно слово или фраза до 60 символов. Отмена: /admin")
-        return await save_mode(m, int(key[5:]), True, m.text)
     if key == "ny_text":
         if not m.text or len(m.text) > 300:
             return await m.answer("Нужен текст до 300 символов. Отмена: /admin")
@@ -885,110 +815,8 @@ async def set_look(m: Message, bot: Bot):
     await m.answer("Сохранено.", reply_markup=PANEL)
 
 
-NOTE_ASK = ("Что игрок должен сделать в боте? Выбери готовый вариант или напиши свой текст, "
-            f"до {core.NOTE_MAX} символов.")
-
-
-def note_kb():
-    return kb(*[[button(title, f"note:{i}")] for i, (title, _) in enumerate(core.NOTES)])
-
-
-WATCH_OFF = "⚠️ Вход в твой аккаунт не выполнен, автопроверка не работает. Войди в Termux: python ~/bearstars/login.py"
-
-
-async def ask_mode(m, cid):
-    await m.answer("Как проверять игроков в этом задании?\n\n🤖 По сообщению мне в личку: тот бот пишет тебе, когда человек "
-                   "выполнил задание, и награда выдаётся сама. В задании должна стоять твоя личная ссылка из того бота.\n\n"
-                   "📨 Пересылка: игрок сам пересылает сообщение бота.", reply_markup=kb(
-                       [button("🤖 По сообщению мне", f"mode1:{cid}", "success")], [button("📨 Пересылка", f"mode0:{cid}")]))
-
-
-async def save_mode(m, cid, auto, word=""):
-    try:
-        core.set_check(db, cid, auto, word, "bot")
-    except Refused as e:
-        return await m.answer(f"{e}.")
-    editing.clear()
-    await m.answer(("Готово: награда выдаётся по сообщению тебе в личку" + (f" со словом «{core.tidy(word)}»." if word else ".")
-                    + ("" if core.watching(db) else "\n\n" + WATCH_OFF)) if auto else "Готово: игрок пересылает сообщение бота.",
-                   parse_mode=None, reply_markup=PANEL)
-
-
-@admin_r.callback_query(F.data.startswith(("cmode:", "mode1:", "mode0:", "anyw:")))
-async def check_mode(c: CallbackQuery):
-    action, _, tail = c.data.partition(":")
-    cid = number(tail, "") or 0
-    await c.answer()
-    wizard.clear()
-    editing.clear()
-    if action == "cmode":
-        return await ask_mode(c.message, cid)
-    if action in ("mode0", "anyw"):
-        return await save_mode(c.message, cid, action == "anyw")
-    editing[ADMIN] = f"word:{cid}"
-    await c.message.answer("Пришли слово или фразу, которая есть в сообщении только тогда, когда человек всё выполнил. "
-                           "Например: выполнил задание.\n\nЕсли тот бот пишет тебе только о выполнивших, нажми кнопку.",
-                           reply_markup=kb([button("Подходит любое сообщение", f"anyw:{cid}")]))
-
-
-async def ask_proofs(bot):
-    """Сообщение подошло нескольким игрокам: выбирает админ."""
-    for p in db.execute("SELECT * FROM proofs WHERE state='ask' ORDER BY id LIMIT 5").fetchall():
-        people = json.loads(p["people"])
-        rows = [[button(f"✅ {(one('SELECT name FROM users WHERE id=?', uid) or 'Без имени')[:30]} · {uid}", f"prf:{p['id']}:{uid}")]
-                for uid in people]
-        await bot.send_message(ADMIN, f"🤔 Не могу точно определить игрока. Сообщение от @{p['chat'][4:]}:\n\n{p['text'][:700]}\n\nКому выдать награду?",
-                               parse_mode=None, reply_markup=kb(*rows, [button("Никому", f"prf:{p['id']}:0", "danger")]))
-        db.execute("UPDATE proofs SET state='asked' WHERE id=?", (p["id"],))
-
-
-@admin_r.callback_query(F.data.startswith("prf:"))
-async def choose_proof(c: CallbackQuery):
-    _, pid, uid = c.data.split(":")
-    p = db.execute("SELECT * FROM proofs WHERE id=? AND state IN ('ask','asked')", (int(pid),)).fetchone()
-    await c.message.edit_reply_markup()
-    if not p:
-        return await c.answer("Уже обработано")
-    db.execute("UPDATE proofs SET state='used', people=? WHERE id=?", (uid, p["id"]))
-    await c.answer("Готово" if uid == "0" or core.accept(db, int(uid), p["chat"]) else "Уже обработано")
-
-
 async def ask_price(m):
     await m.answer(f"Сколько спонсор платит за 1 человека, ⭐? Минимум {MIN_PRICE / 100:g}.")
-
-
-async def save_note(m, key, text):
-    """Новый комментарий к уже созданному заданию. key: note:НОМЕР."""
-    if text is None:
-        return await m.answer("Нужен текст. Отмена: /admin")
-    try:
-        note = core.set_note(db, int(key[5:]), text, "bot")
-    except Refused as e:
-        return await m.answer(f"{e}.")
-    editing.clear()
-    await m.answer("Сохранено. Игрок увидит: " + (note or "только «Запусти бота»"), parse_mode=None, reply_markup=PANEL)
-
-
-@admin_r.callback_query(F.data.startswith("cnote:"))
-async def edit_note(c: CallbackQuery):
-    wizard.clear()
-    editing.clear()
-    editing[ADMIN] = f"note:{number(c.data, 'cnote:') or 0}"
-    await c.answer()
-    await c.message.answer(NOTE_ASK, reply_markup=note_kb())
-
-
-@admin_r.callback_query(F.data.startswith("note:"))
-async def ready_note(c: CallbackQuery):
-    i, w, key = number(c.data, "note:"), wizard.get(ADMIN), str(editing.get(ADMIN, ""))
-    await c.answer()
-    if i is None or i >= len(core.NOTES):
-        return
-    if key.startswith("note:"):
-        return await save_note(c.message, key, core.NOTES[i][1])
-    if w and "link" in w and "note" not in w:
-        w["note"] = core.NOTES[i][1]
-        await ask_price(c.message)
 
 
 @admin_r.callback_query(F.data.startswith("new:"))
@@ -999,9 +827,7 @@ async def new_task(c: CallbackQuery):
     wizard[ADMIN] = {"kind": kind}
     await c.answer()
     await c.message.answer(f"Пришли ссылку на {KINDS[kind]} (https://t.me/...).\n"
-                           + ("Сначала проверь сам: запусти этого бота и попробуй переслать его сообщение. "
-                              "Если пересылка запрещена, задание выполнить не получится." if kind == "bot" else
-                              "Для приватного канала или чата: ссылка и ID через пробел."))
+                           + "Для приватного канала или чата: ссылка и ID через пробел.")
 
 
 @admin_r.message(F.text, ~F.text.startswith("/"), lambda m: ADMIN in wizard)
@@ -1015,15 +841,6 @@ async def steps(m: Message, bot: Bot):
             except Refused as e:
                 return await m.answer(f"{e} и пришли ссылку снова.")
             w.update(link=link, chat=chat)
-            if w["kind"] == "bot":
-                return await m.answer(NOTE_ASK, reply_markup=note_kb())
-            w["note"] = ""
-            return await ask_price(m)
-        if "note" not in w:
-            try:
-                w["note"] = core.clean_note(m.text)
-            except Refused as e:
-                return await m.answer(f"{e}. Пришли короче.")
             return await ask_price(m)
         if "price" not in w:
             price = round(float(m.text.replace(",", ".")) * 100)
@@ -1035,15 +852,13 @@ async def steps(m: Message, bot: Bot):
     except Exception:
         return await m.answer("Не получилось, проверь и пришли ещё раз. Отмена: /admin")
     try:
-        cid = await core.create_camp(bot, db, w["link"], w["chat"], w["price"], slots, "bot", w["note"])
+        cid = await core.create_camp(bot, db, w["link"], w["chat"], w["price"], slots, "bot")
     except Refused as e:
         return await m.answer(f"{e}.")
     wizard.clear()
     await m.answer(f"Задание {cid} добавлено. Предоплата: {stars(w['price'] * slots)}.",
                    reply_markup=kb([button("📣 Оповестить игроков", "notify", "success")],
                                    [button("➕ Ещё задание", "adm:add")]))
-    if w["kind"] == "bot":
-        await ask_mode(m, cid)
 
 
 @admin_r.callback_query(F.data == "notify")
@@ -1094,28 +909,6 @@ async def stop_task(c: CallbackQuery):
         core.audit(db, "bot", "camp_stop", id=cid)
     await c.message.edit_reply_markup()
     await c.answer("Убрано")
-
-
-@admin_r.callback_query(F.data.startswith(("ok:", "bad:")))
-async def review(c: CallbackQuery, bot: Bot):
-    action, uid, cid = c.data.split(":")
-    uid = int(uid)
-    chat = one("SELECT chat FROM tasks WHERE user=? AND camp=? AND status='wait'", uid, int(cid))
-    if not chat:
-        return await c.answer("Уже обработано")
-    if action == "ok":
-        done = core.confirm(db, uid, chat, old="wait")
-    else:
-        done = db.execute("DELETE FROM tasks WHERE user=? AND chat=? AND status='wait'", (uid, chat)).rowcount
-    await c.message.edit_reply_markup()
-    if not done:
-        return await c.answer("Уже обработано")
-    await c.answer("Готово")
-    try:
-        await bot.send_message(uid, f"✅ Задание принято! +{stars(TASK_REWARD)} на балансе" if action == "ok"
-                               else "❌ Задание не принято. Проверь, что задание выполнено, и попробуй снова.")
-    except Exception:
-        pass
 
 
 @admin_r.callback_query(F.data.startswith(("pay:", "no:")))
@@ -1224,25 +1017,13 @@ async def newyear_end(bot):
 async def worker(bot):
     tick = 0
     while True:
-        for job in (send_notices, ask_proofs, daily, newyear_end) + ((check_holds,) if tick % 60 == 0 else ()):
+        for job in (send_notices, daily, newyear_end) + ((check_holds,) if tick % 60 == 0 else ()):
             try:
                 await job(bot)
             except Exception:
                 logging.exception("worker %s", job.__name__)
         tick += 1
         await asyncio.sleep(10)
-
-
-async def watching_task(bot):
-    async def tell(text):
-        try:
-            await bot.send_message(ADMIN, text, parse_mode=None)
-        except Exception as e:
-            logging.warning("Админу не доставлено: %s", type(e).__name__)
-    try:
-        await watch.run(db, tell)
-    except ImportError:
-        logging.warning("Нет библиотеки telethon: автопроверка заданий «Бот» выключена")
 
 
 async def setup(bot):
@@ -1277,12 +1058,10 @@ async def main():
             await asyncio.sleep(5)
     await setup(bot)
     task = asyncio.create_task(worker(bot))
-    watcher = asyncio.create_task(watching_task(bot))
     try:
         await dp.start_polling(bot, allowed_updates=["message", "callback_query", "chat_member"])
     finally:
         task.cancel()
-        watcher.cancel()
 
 
 if __name__ == "__main__":

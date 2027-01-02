@@ -34,7 +34,7 @@
         case '/api/me': return { user: { id: 777000123, first_name: 'Миша', username: 'misha' }, balance: D.balance, total_earned: D.earned, total_withdrawn: 0,
           tasks_completed: D.tasks, referrals_count: 18, referrals_qualified: 15, referral_earned: 15, status_label: 'Активен' };
         case '/api/tasks': return { items: [task('1', 'Подпишись на канал', 'channel', 'Открой канал, подпишись и нажми «Проверить».', D.checked),
-          task('2', 'Вступи в чат', 'channel', 'Открой чат, вступи и нажми «Проверить».'), task('3', 'Запусти бота', 'bot', 'Открой бота и нажми «Старт».')] };
+          task('2', 'Вступи в чат', 'channel', 'Открой чат, вступи и нажми «Проверить».')] };
         case '/api/tasks/1/check': D.checked = true; D.tasks++; gain('Награда за задание', .25); return { message: 'Готово! +0,25 ★ уже на балансе' };
         case '/api/transactions': return { items: tx };
         case '/api/withdrawals': return { items: D.out ? [D.out] : [] };
